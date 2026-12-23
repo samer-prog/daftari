@@ -17,6 +17,108 @@ const kSYP = 'SYP';
 const kUSD = 'USD';
 const kTeal = Color(0xFF0F6E6E);
 
+const kUsdWords = {
+  'usd',
+  'us',
+  'dollar',
+  'dollars',
+  'دولار',
+  'دولارات',
+  'دولر',
+  'دولارز',
+  'امريكي',
+  'اميركي',
+  'امريكيه',
+  'اميركيه',
+  'اخضر',
+  'يواسدي',
+  'اسدي',
+  'يوزدي',
+};
+
+const kUsdPhrases = [
+  'يو اس دي',
+  'يواس دي',
+  'يو اسدي',
+  'يواسدي',
+  'يو اس تي',
+  'يو اس بي',
+  'يو از دي',
+  'يوز دي',
+  'اس دي',
+  'u s d',
+  'usd',
+];
+
+const kSypWords = {
+  'syp',
+  'syrian',
+  'lira',
+  'ليره',
+  'ليرا',
+  'ليرات',
+  'لير',
+  'سوري',
+  'سوريه',
+  'سوريا',
+};
+
+const kSypPhrases = [
+  'اس واي بي',
+  'ل س',
+  'syp',
+  'ليره سوريه',
+  'ليرا سوريه',
+];
+
+const kStopWords = {
+  'حساب',
+  'صندوق',
+  'شركه',
+  'مكتب',
+  'محل',
+  'فرع',
+  'افتح',
+  'انتقل',
+  'انتقال',
+  'حولني',
+  'انقلني',
+  'روح',
+  'فوت',
+  'ادخل',
+  'علي',
+  'الي',
+  'في',
+  'من',
+  'عن',
+  'قبضت',
+  'قبض',
+  'صرفت',
+  'صرف',
+  'دفعت',
+  'دفع',
+  'دخل',
+  'داخل',
+  'وارد',
+  'ايراد',
+  'مبيعات',
+  'ربح',
+  'استلمت',
+  'وصلني',
+  'مصروف',
+  'مصاريف',
+  'شراء',
+  'اشتريت',
+  'حولت',
+  'تحويل',
+  'تصريف',
+  'مبلغ',
+  'بقيمه',
+  'قيمه',
+  'له',
+  'عليه',
+};
+
 String cLabel(String c) => c == kUSD ? 'دولار (USD)' : 'ليرة سورية (SYP)';
 
 double conv(double a, String from, String to, double rate) {
@@ -46,20 +148,129 @@ String esc(String s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').repla
 
 String normNum(String s) {
   const ar = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+  const fa = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'];
   for (int i = 0; i < 10; i++) {
-    s = s.replaceAll(ar[i], '$i');
+    s = s.replaceAll(ar[i], '$i').replaceAll(fa[i], '$i');
   }
   return s;
 }
 
 String normTxt(String s) => normNum(s)
-    .replaceAll(RegExp(r'[\u064B-\u065F\u0670]'), '')
+    .replaceAll(RegExp(r'[\u064B-\u065F\u0670\u0640\u200E\u200F\u061C\uFEFF]'), '')
+    .replaceAll('\u00A0', ' ')
     .replaceAll('أ', 'ا')
     .replaceAll('إ', 'ا')
     .replaceAll('آ', 'ا')
+    .replaceAll('ٱ', 'ا')
     .replaceAll('ة', 'ه')
+    .replaceAll('ۀ', 'ه')
     .replaceAll('ى', 'ي')
+    .replaceAll('ی', 'ي')
+    .replaceAll('ئ', 'ي')
+    .replaceAll('ک', 'ك')
+    .replaceAll('ؤ', 'و')
     .toLowerCase();
+
+String cleanMatch(String nt) => nt
+    .replaceAll(r'$', ' usd ')
+    .replaceAll('ل.س', ' ليره ')
+    .replaceAllMapped(RegExp(r'([\u0600-\u06FF])([a-z0-9])'), (m) => '${m[1]} ${m[2]}')
+    .replaceAllMapped(RegExp(r'([a-z0-9])([\u0600-\u06FF])'), (m) => '${m[1]} ${m[2]}')
+    .replaceAllMapped(RegExp(r'([a-z])([0-9])'), (m) => '${m[1]} ${m[2]}')
+    .replaceAllMapped(RegExp(r'([0-9])([a-z])'), (m) => '${m[1]} ${m[2]}')
+    .replaceAll(RegExp(r'[،,:;.\-_!?؟/\\()\[\]{}"\x27+*=]+'), ' ')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();
+
+String stemAr(String w) {
+  if (w.length <= 2) return w;
+  for (final p in const ['وبال', 'ولل', 'بال', 'وال', 'فال', 'كال', 'لل', 'ال']) {
+    if (w.startsWith(p) && w.length - p.length >= 2) return w.substring(p.length);
+  }
+  if ('بلوفك'.contains(w[0]) && w.length >= 4) return w.substring(1);
+  return w;
+}
+
+int editDist(String a, String b) {
+  if (a == b) return 0;
+  final la = a.length, lb = b.length;
+  if ((la - lb).abs() > 2) return 99;
+  var prev = List<int>.generate(lb + 1, (j) => j);
+  for (int i = 1; i <= la; i++) {
+    final curr = List<int>.filled(lb + 1, 0);
+    curr[0] = i;
+    final ca = a.codeUnitAt(i - 1);
+    for (int j = 1; j <= lb; j++) {
+      final cost = ca == b.codeUnitAt(j - 1) ? 0 : 1;
+      int m = prev[j] + 1;
+      if (curr[j - 1] + 1 < m) m = curr[j - 1] + 1;
+      if (prev[j - 1] + cost < m) m = prev[j - 1] + cost;
+      curr[j] = m;
+    }
+    prev = curr;
+  }
+  return prev[lb];
+}
+
+int wordScore(String bw, String sw) {
+  if (bw == sw) return 1200;
+  final sb = stemAr(bw), ss = stemAr(sw);
+  if (sb == ss && sb.length >= 2) return 1150;
+  if (sb.length >= 4 && ss.length >= 4) {
+    final d = editDist(sb, ss);
+    if (d == 1) return 900;
+    if (sb.length >= 6 && ss.length >= 6 && d == 2) return 750;
+    if ((sb.startsWith(ss) || ss.startsWith(sb)) && (sb.length < ss.length ? sb.length : ss.length) >= 4) {
+      return 800;
+    }
+  }
+  return 0;
+}
+
+bool isCurrToken(String t) {
+  final st = stemAr(t);
+  return kUsdWords.contains(t) ||
+      kUsdWords.contains(st) ||
+      kSypWords.contains(t) ||
+      kSypWords.contains(st) ||
+      const {'يو', 'اس', 'دي', 'واي', 'بي', 'تي', 'ل', 'س', 'u', 's', 'd'}.contains(t);
+}
+
+(String?, int) detectCurrPos(String clean, List<String> tokens) {
+  int bestPos = 999999;
+  String? bestCurr;
+  final padded = ' $clean ';
+  for (final p in kUsdPhrases) {
+    final idx = padded.indexOf(' $p ');
+    if (idx != -1 && idx < bestPos) {
+      bestPos = idx;
+      bestCurr = kUSD;
+    }
+  }
+  for (final p in kSypPhrases) {
+    final idx = padded.indexOf(' $p ');
+    if (idx != -1 && idx < bestPos) {
+      bestPos = idx;
+      bestCurr = kSYP;
+    }
+  }
+  for (final t in tokens) {
+    final st = stemAr(t);
+    final pos = clean.indexOf(t);
+    if (kUsdWords.contains(t) || kUsdWords.contains(st)) {
+      if (pos != -1 && pos < bestPos) {
+        bestPos = pos;
+        bestCurr = kUSD;
+      }
+    } else if (kSypWords.contains(t) || kSypWords.contains(st)) {
+      if (pos != -1 && pos < bestPos) {
+        bestPos = pos;
+        bestCurr = kSYP;
+      }
+    }
+  }
+  return (bestCurr, bestPos);
+}
 
 InputDecoration fieldDec(String label, {String? hint, String? pre, String? suf}) => InputDecoration(
       labelText: label,
@@ -267,8 +478,9 @@ String statementHtml({
       rBuf.writeln('<tr><td>${i + 1}</td><td><span dir="ltr">${fmtDT(it.date)}</span></td><td><b>${esc(desc)}</b></td>${isMaster ? '<td>${esc(b.name)} (${b.currency})</td>' : ''}<td style="color:$col;font-weight:bold;">$type</td><td style="color:$col;font-weight:bold;"><span dir="ltr">$amtTxt</span></td><td>${notes.isEmpty ? '—' : notes.join('<br/>')}</td></tr>');
     }
   }
+  final modeTxt = fc ? cLabel(sumCurr) : 'الأصلية ($sumCurr)';
   return '<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"/><style>@page{size:A4;margin:12mm;}*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact;}body{font-family:Tahoma,Arial,sans-serif;direction:rtl;color:#1A2530;font-size:11.5px;margin:0;}.hdr{background:#0F6E6E;color:#fff;padding:14px 16px;border-radius:10px;margin-bottom:12px;display:flex;justify-content:space-between;}.kpis{display:flex;gap:8px;margin-bottom:12px;}.kpi{flex:1;background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;padding:8px;}h3{color:#0B4F54;border-right:4px solid #0F6E6E;padding-right:8px;}table{width:100%;border-collapse:collapse;margin-bottom:12px;font-size:11px;}th{background:#0F6E6E;color:#fff;padding:6px;text-align:right;border:1px solid #0F6E6E;}td{padding:6px;border:1px solid #CBD5E1;vertical-align:top;}.rec{border:1px solid #CBD5E1;border-radius:8px;padding:8px;margin-bottom:8px;page-break-inside:avoid;}.rec img{max-width:100%;max-height:220px;margin-top:4px;}</style></head><body>'
-      '<div class="hdr"><div><div style="font-size:18px;font-weight:bold;">دفتري — كشف حساب</div><div>${esc(title)}</div><div style="font-size:11px;">العملة: ${fc ? cLabel(sumCurr) : 'الأصلية ($sumCurr)'}</div></div><div style="text-align:left;font-size:11px;"><div>${fmtDT(DateTime.now())}</div><div>الفترة: ${esc(period)}</div><div>1 USD = ${fmtN(rate)} SYP</div></div></div>'
+      '<div class="hdr"><div><div style="font-size:18px;font-weight:bold;">دفتري — كشف حساب</div><div>${esc(title)}</div><div style="font-size:11px;">العملة: $modeTxt</div></div><div style="text-align:left;font-size:11px;"><div>${fmtDT(DateTime.now())}</div><div>الفترة: ${esc(period)}</div><div>1 USD = ${fmtN(rate)} SYP</div></div></div>'
       '<div class="kpis"><div class="kpi"><small>الدخل</small><br/><b style="color:#1B8A5A;" dir="ltr">${fmtN(inc)} $sumCurr</b></div><div class="kpi"><small>المصاريف</small><br/><b style="color:#C53030;" dir="ltr">${fmtN(exp)} $sumCurr</b></div><div class="kpi"><small>صافي الفترة</small><br/><b dir="ltr">${fmtS(net, sumCurr)}</b></div><div class="kpi"><small>الرصيد الحالي</small><br/><b dir="ltr">${fmtS(actual, sumCurr)}</b></div></div>'
       '$bBuf<h3>العمليات (${entries.length})</h3><table><thead><tr><th>#</th><th>التاريخ</th><th>البيان</th>${isMaster ? '<th>الحساب</th>' : ''}<th>النوع</th><th>المبلغ</th><th>ملاحظات</th></tr></thead><tbody>$rBuf</tbody></table>${recN > 0 ? '<h3>الإيصالات ($recN)</h3>$recBuf' : ''}</body></html>';
 }
@@ -279,7 +491,8 @@ String compareHtml(List<Snap> snaps, String curr, double fbRate) {
     final s = snaps[i], v = s.balIn(curr, fbRate);
     final prev = i + 1 < snaps.length ? snaps[i + 1].balIn(curr, fbRate) : null;
     final diff = prev != null ? v - prev : null;
-    rows.writeln('<tr><td>${i + 1}</td><td><span dir="ltr">${fmtD(s.date)}</span></td><td>${s.label.isEmpty ? '—' : esc(s.label)}</td><td><span dir="ltr">1\$ = ${fmtN(s.usdToSypRate)}</span></td><td style="font-weight:bold;color:${v < 0 ? '#C53030' : '#1B8A5A'};"><span dir="ltr">${fmtS(v, curr)}</span></td><td>${diff == null ? '—' : '<span dir="ltr">${fmtS(diff, curr)}</span>'}</td></tr>');
+    final diffTxt = diff == null ? '—' : '<span dir="ltr">${fmtS(diff, curr)}</span>';
+    rows.writeln('<tr><td>${i + 1}</td><td><span dir="ltr">${fmtD(s.date)}</span></td><td>${s.label.isEmpty ? '—' : esc(s.label)}</td><td><span dir="ltr">1\$ = ${fmtN(s.usdToSypRate)}</span></td><td style="font-weight:bold;color:${v < 0 ? '#C53030' : '#1B8A5A'};"><span dir="ltr">${fmtS(v, curr)}</span></td><td>$diffTxt</td></tr>');
   }
   return '<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"/><style>@page{size:A4;margin:12mm;}body{font-family:Tahoma,Arial,sans-serif;direction:rtl;font-size:11.5px;}table{width:100%;border-collapse:collapse;}th{background:#0F6E6E;color:#fff;padding:6px;text-align:right;}td{padding:6px;border:1px solid #CBD5E1;}</style></head><body><h2>دفتري — مقارنة الأرصدة ($curr)</h2><table><thead><tr><th>#</th><th>التاريخ</th><th>البيان</th><th>الصرف</th><th>المحصلة</th><th>الفرق</th></tr></thead><tbody>$rows</tbody></table></body></html>';
 }
@@ -295,6 +508,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final _speech = stt.SpeechToText();
   final _picker = ImagePicker();
   final _auth = LocalAuthentication();
+  final _chipKeys = <int, GlobalKey>{};
 
   String _baseCurr = kSYP;
   double _rate = 150.0;
@@ -302,7 +516,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final List<Snap> _snaps = [];
 
   int _boxIdx = -1, _filter = 0;
-  bool _listening = false, _loading = true, _useBio = true, _locked = false, _bioOk = false, _noAutoLock = false, _hasLocal = false;
+  bool _listening = false, _handledSpeech = false, _loading = true, _useBio = true, _locked = false, _bioOk = false, _noAutoLock = false, _hasLocal = false;
   String? _pin, _recWord, _lastBk;
   String _typedPin = '', _pinErr = '';
   DateTime? _pausedAt;
@@ -312,6 +526,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   double get _allInc => _boxes.fold(0.0, (s, b) => s + b.incIn(_baseCurr, _rate));
   double get _allExp => _boxes.fold(0.0, (s, b) => s + b.expIn(_baseCurr, _rate));
   double get _allBal => _boxes.fold(0.0, (s, b) => s + b.balIn(_baseCurr, _rate));
+
+  GlobalKey _boxKey(int idx) => _chipKeys.putIfAbsent(idx, () => GlobalKey());
+
+  void _scrollToBox(int idx) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = _chipKeys[idx]?.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          duration: const Duration(milliseconds: 350),
+          curve: Curves.easeOut,
+          alignment: 0.5,
+        );
+      }
+    });
+  }
 
   List<BoxEntry> _entries(bool master) {
     final res = <BoxEntry>[];
@@ -390,7 +621,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _loading = false;
         });
       }
-      if (_locked && _useBio && bio) Future.delayed(const Duration(milliseconds: 300), _bioUnlock);
+      if (_locked && _useBio && bio) {
+        Future.delayed(const Duration(milliseconds: 300), _bioUnlock);
+      } else if (_boxIdx >= 0) {
+        _scrollToBox(_boxIdx);
+      }
     } catch (_) {
       if (mounted) setState(() => _loading = false);
     }
@@ -627,6 +862,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _filter = 0;
     });
     await _saveData();
+    _scrollToBox(_boxIdx);
   }
 
   Future<void> _exportBackup() async {
@@ -974,6 +1210,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   }
                 });
                 _saveData();
+                _scrollToBox(_boxIdx);
                 Navigator.pop(ctx);
               },
               child: const Text('حفظ'),
@@ -1176,47 +1413,175 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
+  int? _findBoxIndex(String nt) {
+    final clean = cleanMatch(nt);
+    if (clean.isEmpty) return null;
+    final tokens = clean.split(' ');
+    if (tokens.isEmpty) return null;
+
+    for (final m in const ['الصندوق الرييسي', 'صندوق رييسي', 'الحساب الرييسي', 'الرييسي', 'رييسي']) {
+      if (clean == m || clean.startsWith('$m ')) return -1;
+    }
+
+    final (spokenCurr, currPos) = detectCurrPos(clean, tokens);
+    int numIdx = 999999;
+    for (int i = 0; i < tokens.length; i++) {
+      if (RegExp(r'^\d+$').hasMatch(tokens[i])) {
+        numIdx = i;
+        break;
+      }
+    }
+
+    int? bestIdx;
+    int bestScore = -999999;
+
+    for (int i = 0; i < _boxes.length; i++) {
+      final b = _boxes[i];
+      final bClean = cleanMatch(normTxt(b.name));
+      if (bClean.isEmpty) continue;
+      final bTokens = bClean.split(' ');
+      final contentWords = <String>[];
+      for (final w in bTokens) {
+        final st = stemAr(w);
+        if (st.length >= 2 &&
+            !kStopWords.contains(w) &&
+            !kStopWords.contains(st) &&
+            !isCurrToken(w) &&
+            !RegExp(r'^\d+$').hasMatch(w)) {
+          contentWords.add(w);
+        }
+      }
+
+      if (contentWords.isEmpty) {
+        if (spokenCurr == b.currency) {
+          int currTokIdx = 999999;
+          final set = b.currency == kUSD ? kUsdWords : kSypWords;
+          for (int ti = 0; ti < tokens.length; ti++) {
+            if (set.contains(tokens[ti]) || set.contains(stemAr(tokens[ti]))) {
+              currTokIdx = ti;
+              break;
+            }
+          }
+          bool beforeNum = true;
+          if (numIdx < 999999) {
+            final firstNumPos = clean.indexOf(tokens[numIdx]);
+            beforeNum = currPos < firstNumPos;
+          }
+          if (currTokIdx < numIdx || beforeNum) {
+            final score = 300 - currPos;
+            if (score > bestScore) {
+              bestScore = score;
+              bestIdx = i;
+            }
+          }
+        }
+        continue;
+      }
+
+      int totalW = 0;
+      int matchedW = 0;
+      int earliest = 999999;
+
+      for (final bw in contentWords) {
+        int bestW = 0;
+        int bestTi = 999999;
+        for (int ti = 0; ti < tokens.length; ti++) {
+          final sw = tokens[ti];
+          if (RegExp(r'^\d+$').hasMatch(sw)) continue;
+          if (kStopWords.contains(sw) || kStopWords.contains(stemAr(sw))) continue;
+          if (isCurrToken(sw)) continue;
+          final sc = wordScore(bw, sw);
+          if (sc > bestW) {
+            bestW = sc;
+            bestTi = ti;
+          }
+        }
+        if (bestW > 0) {
+          matchedW++;
+          totalW += bestW;
+          if (bestTi < earliest) earliest = bestTi;
+        }
+      }
+
+      if (matchedW == 0) continue;
+
+      final cov = ((matchedW / contentWords.length) * 500).round();
+      int posBonus = 200 - earliest * 30;
+      if (earliest > numIdx) posBonus -= 200;
+
+      int score = totalW + cov + posBonus;
+      if (spokenCurr != null) {
+        score += b.currency == spokenCurr ? 1500 : -1500;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
   Future<void> _process(String raw) async {
     final t = normNum(raw.trim());
     if (t.isEmpty) return;
+    final nt = normTxt(t);
+    final clean = cleanMatch(nt);
+    final tokens = clean.isEmpty ? <String>[] : clean.split(' ');
+    final matchedIdx = _findBoxIndex(nt);
+
+    if (matchedIdx != null) {
+      setState(() {
+        _boxIdx = matchedIdx;
+        _filter = 0;
+      });
+      _saveData();
+      _scrollToBox(matchedIdx);
+    }
+
     final m = RegExp(r'\d+(\.\d+)?').firstMatch(t);
     if (m == null) {
-      _snack('أدخل رقماً مع العملية');
+      if (matchedIdx != null) {
+        setState(() => _ctrl.clear());
+        final name = matchedIdx == -1 ? 'الصندوق الرئيسي' : '${_boxes[matchedIdx].name} (${_boxes[matchedIdx].currency})';
+        _snack('تم الانتقال إلى "$name"');
+      } else {
+        _snack('لم يتطابق اسم حساب مع: "${raw.trim()}"');
+      }
       return;
     }
+
     final amt = double.tryParse(m.group(0)!) ?? 0;
     if (amt <= 0) return;
-    final nt = normTxt(t);
-    if (['حولت', 'تحويل', 'حول', 'انقل', 'نقل', 'تصريف'].any(nt.contains)) {
+
+    final isTransfer = tokens.any((w) => const {'حولت', 'تحويل', 'تصريف', 'حول', 'انقل', 'نقل'}.contains(w));
+    if (isTransfer) {
       await _transferDialog(initAmt: amt, initNote: raw.trim());
       return;
     }
+
     final isInc = ['دخل', 'داخل', 'قبضت', 'قبض', 'ايراد', 'مبيعات', 'ربح', 'له', 'وارد', 'استلمت', 'وصلني'].any(nt.contains);
+
     CashBox target;
-    if (_isMaster) {
-      if (_boxes.length == 1) {
-        target = _boxes.first;
-      } else {
-        final c = await showModalBottomSheet<CashBox>(
-          context: context,
-          builder: (sCtx) => SafeArea(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: _boxes.map((b) => ListTile(title: Text('${b.name} (${b.currency})'), onTap: () => Navigator.pop(sCtx, b))).toList(),
-            ),
-          ),
-        );
-        if (c == null || !mounted) return;
-        target = c;
-      }
-    } else {
+    if (matchedIdx != null && matchedIdx >= 0) {
+      target = _boxes[matchedIdx];
+    } else if (!_isMaster) {
       target = _curBox;
+    } else if (_boxes.length == 1) {
+      target = _boxes.first;
+    } else {
+      _snack('اذكر اسم الحساب قبل المبلغ (سمعت: "${raw.trim()}")');
+      return;
     }
+
     setState(() {
       target.items.insert(0, TxItem(id: '${DateTime.now().microsecondsSinceEpoch}', title: raw.trim(), amount: amt, isIncome: isInc, date: DateTime.now()));
       _ctrl.clear();
     });
     _saveData();
+    if (matchedIdx != null && matchedIdx >= 0) {
+      _snack('تم الانتقال والتسجيل في "${target.name} (${target.currency})"');
+    }
   }
 
   void _syncMeta(TxItem it) {
@@ -1457,13 +1822,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         },
       );
       if (ok) {
+        _handledSpeech = false;
         setState(() => _listening = true);
         _speech.listen(
           localeId: 'ar_SA',
           onResult: (r) {
             if (!mounted) return;
             setState(() => _ctrl.text = r.recognizedWords);
-            if (r.finalResult && r.recognizedWords.isNotEmpty) {
+            if (r.finalResult && r.recognizedWords.isNotEmpty && !_handledSpeech) {
+              _handledSpeech = true;
               setState(() => _listening = false);
               _process(r.recognizedWords);
             }
@@ -1571,6 +1938,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   _boxIdx = -1;
                 });
                 _saveData();
+                _scrollToBox(-1);
               }
             },
             itemBuilder: (_) => [
@@ -1585,28 +1953,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       body: Column(children: [
         SizedBox(
           height: 52,
-          child: ListView.separated(
+          child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-            itemCount: _boxes.length + 2,
-            separatorBuilder: (_, __) => const SizedBox(width: 8),
-            itemBuilder: (_, i) {
-              if (i == 0) {
-                return ChoiceChip(
-                    label: Text('الرئيسي (${fmtS(_allBal, _baseCurr)})'),
-                    selected: _isMaster,
-                    onSelected: (_) {
-                      setState(() {
-                        _boxIdx = -1;
-                        _filter = 0;
-                      });
-                      _saveData();
-                    });
-              }
-              if (i == _boxes.length + 1) return ActionChip(avatar: const Icon(Icons.add, size: 16), label: const Text('حساب جديد'), onPressed: () => _boxDialog());
-              final idx = i - 1, b = _boxes[idx];
-              return ChoiceChip(
-                  label: Text('${b.name} (${fmtS(b.balance, b.currency)})'),
+            child: Row(children: [
+              ChoiceChip(
+                key: _boxKey(-1),
+                label: Text('الرئيسي (${fmtS(_allBal, _baseCurr)})'),
+                selected: _isMaster,
+                onSelected: (_) {
+                  setState(() {
+                    _boxIdx = -1;
+                    _filter = 0;
+                  });
+                  _saveData();
+                  _scrollToBox(-1);
+                },
+              ),
+              for (int idx = 0; idx < _boxes.length; idx++) ...[
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  key: _boxKey(idx),
+                  label: Text('${_boxes[idx].name} (${fmtS(_boxes[idx].balance, _boxes[idx].currency)})'),
                   selected: _boxIdx == idx,
                   onSelected: (_) {
                     setState(() {
@@ -1614,8 +1982,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       _filter = 0;
                     });
                     _saveData();
-                  });
-            },
+                    _scrollToBox(idx);
+                  },
+                ),
+              ],
+              const SizedBox(width: 8),
+              ActionChip(avatar: const Icon(Icons.add, size: 16), label: const Text('حساب جديد'), onPressed: () => _boxDialog()),
+            ]),
           ),
         ),
         Container(
@@ -1654,7 +2027,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ]),
             const SizedBox(height: 10),
             Row(children: [
-              for (final a in [(Icons.swap_horiz, 'تحويل', () => _transferDialog()), (Icons.bookmark_add, 'حفظ', _snapDialog), (Icons.compare_arrows, 'مقارنة (${_snaps.length})', _compareSheet), (Icons.picture_as_pdf, 'PDF', _pdfSheet)])
+              for (final a in [
+                (Icons.swap_horiz, 'تحويل', () { _transferDialog(); }),
+                (Icons.bookmark_add, 'حفظ', () { _snapDialog(); }),
+                (Icons.compare_arrows, 'مقارنة (${_snaps.length})', () { _compareSheet(); }),
+                (Icons.picture_as_pdf, 'PDF', () { _pdfSheet(); }),
+              ])
                 Expanded(
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 3),
