@@ -1,11 +1,14 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:file_selector/file_selector.dart' show openFile;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:local_auth/local_auth.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:printing/printing.dart';
+import 'package:share_plus/share_plus.dart' show Share;
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 void main() => runApp(const DaftariApp());
@@ -137,8 +140,11 @@ class CashBox {
   String currency;
   final List<TransactionItem> items;
 
-  CashBox({required this.name, String currency = kSYP, List<TransactionItem>? items})
-      : currency = currency == kUSD ? kUSD : kSYP,
+  CashBox({
+    required this.name,
+    String currency = kSYP,
+    List<TransactionItem>? items,
+  })  : currency = currency == kUSD ? kUSD : kSYP,
         items = items ?? [];
 
   double get totalIncome => items
@@ -167,8 +173,9 @@ class CashBox {
 
   factory CashBox.fromJson(Map<String, dynamic> j) => CashBox(
         name: (j['name'] ?? 'حساب').toString(),
-        currency:
-            (j['currency'] ?? kSYP).toString().toUpperCase() == kUSD ? kUSD : kSYP,
+        currency: (j['currency'] ?? kSYP).toString().toUpperCase() == kUSD
+            ? kUSD
+            : kSYP,
         items: ((j['items'] as List?) ?? [])
             .whereType()
             .map((e) => TransactionItem.fromJson(Map<String, dynamic>.from(e)))
@@ -220,7 +227,9 @@ class BalanceSnapshot {
         date: DateTime.tryParse((j['date'] ?? '').toString()) ?? DateTime.now(),
         label: (j['label'] ?? '').toString(),
         baseCurrency:
-            (j['baseCurrency'] ?? kSYP).toString().toUpperCase() == kUSD ? kUSD : kSYP,
+            (j['baseCurrency'] ?? kSYP).toString().toUpperCase() == kUSD
+                ? kUSD
+                : kSYP,
         usdToSypRate: ((j['usdToSypRate'] as num?)?.toDouble() ?? 150.0) > 0
             ? ((j['usdToSypRate'] as num?)?.toDouble() ?? 150.0)
             : 150.0,
@@ -236,66 +245,11 @@ class BoxEntry {
   BoxEntry(this.box, this.item);
 }
 
-Future<void> exportHtmlAsPdf({
-  required BuildContext context,
-  required String html,
-  required String filePrefix,
-  required String docTitle,
-  required bool share,
-}) async {
-  bool open = true;
-  showDialog(
-    context: context,
-    barrierDismissible: false,
-    builder: (_) => const Center(
-      child: Card(
-        child: Padding(
-          padding: EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              CircularProgressIndicator(),
-              SizedBox(height: 12),
-              Text('جاري إنشاء ملف PDF...'),
-            ],
-          ),
-        ),
-      ),
-    ),
-  );
-  try {
-    final Uint8List bytes =
-        await Printing.convertHtml(format: PdfPageFormat.a4, html: html);
-    if (open && context.mounted) {
-      Navigator.of(context, rootNavigator: true).pop();
-      open = false;
-    }
-    final n = DateTime.now();
-    final name =
-        '${filePrefix}_${n.year}${n.month.toString().padLeft(2, '0')}${n.day.toString().padLeft(2, '0')}_${n.hour}${n.minute}.pdf';
-    if (share) {
-      await Printing.sharePdf(bytes: bytes, filename: name);
-    } else {
-      await Printing.layoutPdf(
-          name: docTitle, format: PdfPageFormat.a4, onLayout: (_) async => bytes);
-    }
-  } catch (e) {
-    if (open && context.mounted) {
-      Navigator.of(context, rootNavigator: true).pop();
-    }
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('تعذّر تصدير PDF: $e')),
-      );
-    }
-  }
-}
-
 String buildStatementHtml({
   required bool isMaster,
   required String title,
   required String period,
-  required String mode, // 'SYP', 'USD', 'ORIG'
+  required String mode,
   required String sumCurr,
   required double rate,
   required double sumInc,
@@ -329,33 +283,38 @@ String buildStatementHtml({
   int recCount = 0;
 
   if (entries.isEmpty) {
-    rows.writeln('<tr><td colspan="${isMaster ? 7 : 6}" style="text-align:center;padding:18px;">لا توجد عمليات في هذه الفترة</td></tr>');
+    rows.writeln(
+        '<tr><td colspan="${isMaster ? 7 : 6}" style="text-align:center;padding:18px;">لا توجد عمليات في هذه الفترة</td></tr>');
   } else {
     for (int i = 0; i < entries.length; i++) {
       final b = entries[i].box;
       final it = entries[i].item;
       final type = it.isTransfer
-          ? (isMaster ? 'تحويل داخلي' : (it.isIncome ? 'تحويل وارد' : 'تحويل صادر'))
+          ? (isMaster
+              ? 'تحويل داخلي'
+              : (it.isIncome ? 'تحويل وارد' : 'تحويل صادر'))
           : (it.isIncome ? 'دخل' : 'مصروف');
-      final col = it.isTransfer
-          ? '#2B6CB0'
-          : (it.isIncome ? '#1B8A5A' : '#C53030');
+      final col =
+          it.isTransfer ? '#2B6CB0' : (it.isIncome ? '#1B8A5A' : '#C53030');
       final rowCurr = forceConv ? sumCurr : b.currency;
-      final rowAmt =
-          forceConv ? convertAmount(it.amount, b.currency, sumCurr, rate) : it.amount;
+      final rowAmt = forceConv
+          ? convertAmount(it.amount, b.currency, sumCurr, rate)
+          : it.amount;
       final amtTxt = (it.isTransfer && isMaster)
           ? '${fmtNum(rowAmt)} $rowCurr'
           : '${it.isIncome ? '+' : '-'}${fmtNum(rowAmt)} $rowCurr';
-      final desc = (it.isTransfer && isMaster && !it.isIncome && it.peerBoxName != null)
-          ? 'تحويل: ${b.name} ← ${it.peerBoxName}'
-          : it.title;
+      final desc =
+          (it.isTransfer && isMaster && !it.isIncome && it.peerBoxName != null)
+              ? 'تحويل: ${b.name} ← ${it.peerBoxName}'
+              : it.title;
 
       final notes = <String>[];
       if (forceConv && b.currency != sumCurr) {
         notes.add('الأصل: ${fmtNum(it.amount)} ${b.currency}');
       }
       if ((it.note ?? '').trim().isNotEmpty) notes.add(esc(it.note!.trim()));
-      final hasRec = it.receiptPath != null && File(it.receiptPath!).existsSync();
+      final hasRec =
+          it.receiptPath != null && File(it.receiptPath!).existsSync();
       if (hasRec) notes.add('✓ إيصال مرفق');
 
       if (withReceipts && hasRec && recCount < 12) {
@@ -367,13 +326,15 @@ String buildStatementHtml({
                 ? 'image/png'
                 : 'image/jpeg';
             recCount++;
-            receipts.writeln('<div class="rec"><div><b>#${i + 1} ${esc(desc)}</b> — <span dir="ltr">$amtTxt</span></div>'
+            receipts.writeln(
+                '<div class="rec"><div><b>#${i + 1} ${esc(desc)}</b> — <span dir="ltr">$amtTxt</span></div>'
                 '<img src="data:$mime;base64,$b64"/></div>');
           }
         } catch (_) {}
       }
 
-      rows.writeln('<tr><td>${i + 1}</td><td><span dir="ltr">${fmtDateTime(it.date)}</span></td>'
+      rows.writeln(
+          '<tr><td>${i + 1}</td><td><span dir="ltr">${fmtDateTime(it.date)}</span></td>'
           '<td><b>${esc(desc)}</b></td>'
           '${isMaster ? '<td>${esc(b.name)} (${b.currency})</td>' : ''}'
           '<td style="color:$col;font-weight:bold;">$type</td>'
@@ -426,19 +387,62 @@ ${recCount > 0 ? '<h3>ملحق الإيصالات ($recCount)</h3>$receipts' : '
 </body></html>''';
 }
 
+String buildComparisonHtml({
+  required List<BalanceSnapshot> snapshots,
+  required String curr,
+  required double fallbackRate,
+}) {
+  final rows = StringBuffer();
+  for (int i = 0; i < snapshots.length; i++) {
+    final s = snapshots[i];
+    final val = s.balIn(curr, fallbackRate);
+    final prev = i + 1 < snapshots.length
+        ? snapshots[i + 1].balIn(curr, fallbackRate)
+        : null;
+    final diff = prev != null ? val - prev : null;
+    final col = val < 0 ? '#C53030' : '#1B8A5A';
+    rows.writeln('<tr><td>${i + 1}</td>'
+        '<td><span dir="ltr">${fmtDate(s.date)}</span></td>'
+        '<td>${s.label.isEmpty ? '—' : esc(s.label)}</td>'
+        '<td><span dir="ltr">1 USD = ${fmtNum(s.usdToSypRate)} SYP</span></td>'
+        '<td style="color:$col;font-weight:bold;"><span dir="ltr">${fmtSigned(val, curr)}</span></td>'
+        '<td>${diff == null ? '—' : '<span dir="ltr" style="font-weight:bold;color:${diff >= 0 ? '#1B8A5A' : '#C53030'};">${fmtSigned(diff, curr)}</span>'}</td></tr>');
+  }
+  return '''<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"/>
+<style>
+@page { size: A4; margin: 12mm; }
+* { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+body { font-family: Tahoma, Arial, sans-serif; direction: rtl; color: #1A2530; font-size: 11.5px; margin: 0; }
+.hdr { background: #0F6E6E; color: #fff; padding: 16px 18px; border-radius: 12px; margin-bottom: 14px; display: flex; justify-content: space-between; }
+table { width: 100%; border-collapse: collapse; font-size: 11px; }
+th { background: #0F6E6E; color: #fff; padding: 7px; text-align: right; border: 1px solid #0F6E6E; }
+td { padding: 6px 7px; border: 1px solid #CBD5E1; }
+tr:nth-child(even) td { background: #F8FAFC; }
+</style></head><body>
+<div class="hdr">
+  <div><div style="font-size:18px;font-weight:bold;">دفتري — تقرير مقارنة الأرصدة ($curr)</div>
+  <div style="font-size:11px;margin-top:4px;">عملة التقرير: ${currencyLabel(curr)}</div></div>
+  <div style="font-size:11px;">التاريخ: <span dir="ltr">${fmtDateTime(DateTime.now())}</span></div>
+</div>
+<table><thead><tr><th>#</th><th>التاريخ</th><th>البيان</th><th>سعر الصرف</th><th>المحصلة ($curr)</th><th>الفرق عن السابق</th></tr></thead>
+<tbody>$rows</tbody></table></body></html>''';
+}
+
 class AccountingHomePage extends StatefulWidget {
   const AccountingHomePage({super.key});
   @override
   State<AccountingHomePage> createState() => _AccountingHomePageState();
 }
 
-class _AccountingHomePageState extends State<AccountingHomePage> {
+class _AccountingHomePageState extends State<AccountingHomePage>
+    with WidgetsBindingObserver {
   final TextEditingController _controller = TextEditingController();
   final stt.SpeechToText _speech = stt.SpeechToText();
   final ImagePicker _picker = ImagePicker();
+  final LocalAuthentication _localAuth = LocalAuthentication();
 
   String _baseCurrency = kSYP;
-  double _usdToSypRate = 150.0; // 1 دولار = 150 ليرة سورية افتراضياً وقابل للتعديل
+  double _usdToSypRate = 150.0;
   final List<CashBox> _boxes = [
     CashBox(name: 'حساب الليرة', currency: kSYP),
     CashBox(name: 'حساب الدولار', currency: kUSD),
@@ -449,6 +453,19 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
   int _selectedFilter = 0;
   bool _isListening = false;
   bool _isLoading = true;
+
+  // إعدادات الحماية والنسخ الاحتياطي
+  String? _pinCode;
+  String? _recoveryWord;
+  bool _useBiometrics = true;
+  bool _isLocked = false;
+  String _enteredPin = '';
+  String _pinError = '';
+  bool _biometricAvailable = false;
+  bool _suspendAutoLock = false;
+  DateTime? _pausedAt;
+  String? _lastBackupDateStr;
+  bool _hasLocalRestorePoint = false;
 
   bool get _isMaster => _selectedBoxIndex == -1;
   CashBox get _curBox => _boxes[_selectedBoxIndex];
@@ -513,12 +530,101 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
   @override
   void initState() {
     super.initState();
-    _loadData();
+    WidgetsBinding.instance.addObserver(this);
+    _initApp();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_pinCode == null || _pinCode!.isEmpty) return;
+    if (state == AppLifecycleState.paused) {
+      if (!_suspendAutoLock) _pausedAt = DateTime.now();
+    } else if (state == AppLifecycleState.resumed) {
+      if (!_suspendAutoLock &&
+          _pausedAt != null &&
+          DateTime.now().difference(_pausedAt!).inSeconds >= 90) {
+        setState(() {
+          _isLocked = true;
+          _enteredPin = '';
+          _pinError = '';
+        });
+      }
+      _pausedAt = null;
+    }
   }
 
   Future<File> _dataFile() async {
     final dir = await getApplicationDocumentsDirectory();
     return File('${dir.path}/daftari_data.json');
+  }
+
+  Future<File> _securityFile() async {
+    final dir = await getApplicationDocumentsDirectory();
+    return File('${dir.path}/daftari_security.json');
+  }
+
+  Future<File> _localBackupFile() async {
+    final dir = await getApplicationDocumentsDirectory();
+    return File('${dir.path}/daftari_local_restore.json');
+  }
+
+  Future<void> _initApp() async {
+    await _loadData();
+    await _loadSecurity();
+    try {
+      final canBio = await _localAuth.canCheckBiometrics ||
+          await _localAuth.isDeviceSupported();
+      final localBk = await _localBackupFile();
+      final existsLocal = await localBk.exists();
+      if (mounted) {
+        setState(() {
+          _biometricAvailable = canBio;
+          _hasLocalRestorePoint = existsLocal;
+          _isLoading = false;
+        });
+      }
+      if (_isLocked && _useBiometrics && canBio) {
+        Future.delayed(const Duration(milliseconds: 300), _tryBiometricUnlock);
+      }
+    } catch (_) {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _loadSecurity() async {
+    try {
+      final f = await _securityFile();
+      if (await f.exists()) {
+        final d = jsonDecode(await f.readAsString());
+        if (d is Map<String, dynamic>) {
+          final pin = d['pinCode']?.toString();
+          _pinCode = (pin != null && pin.isNotEmpty) ? pin : null;
+          _recoveryWord = d['recoveryWord']?.toString();
+          _useBiometrics = d['useBiometrics'] != false;
+          _lastBackupDateStr = d['lastBackupDate']?.toString();
+          _isLocked = _pinCode != null;
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveSecurity() async {
+    try {
+      final f = await _securityFile();
+      await f.writeAsString(jsonEncode({
+        'pinCode': _pinCode,
+        'recoveryWord': _recoveryWord,
+        'useBiometrics': _useBiometrics,
+        'lastBackupDate': _lastBackupDateStr,
+      }));
+    } catch (_) {}
   }
 
   Future<void> _loadData() async {
@@ -536,7 +642,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
               .toList();
           final loadedSnaps = ((d['snapshots'] as List?) ?? [])
               .whereType()
-              .map((e) => BalanceSnapshot.fromJson(Map<String, dynamic>.from(e)))
+              .map((e) =>
+                  BalanceSnapshot.fromJson(Map<String, dynamic>.from(e)))
               .toList()
             ..sort((a, b) => b.date.compareTo(a.date));
           final idx = (d['selectedBoxIndex'] as num?)?.toInt() ?? -1;
@@ -558,10 +665,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
           }
         }
       }
-    } catch (_) {
-    } finally {
-      if (mounted) setState(() => _isLoading = false);
-    }
+    } catch (_) {}
   }
 
   Future<void> _saveData() async {
@@ -576,6 +680,701 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
         'snapshots': _snapshots.map((s) => s.toJson()).toList(),
       }));
     } catch (_) {}
+  }
+
+  Future<void> _tryBiometricUnlock() async {
+    if (!_isLocked) return;
+    try {
+      _suspendAutoLock = true;
+      final ok = await _localAuth.authenticate(
+        localizedReason: 'تأكيد الهوية لفتح تطبيق دفتري',
+        options: const AuthenticationOptions(
+          biometricOnly: false,
+          stickyAuth: true,
+        ),
+      );
+      _suspendAutoLock = false;
+      if (ok && mounted) {
+        setState(() {
+          _isLocked = false;
+          _enteredPin = '';
+          _pinError = '';
+        });
+      }
+    } catch (_) {
+      _suspendAutoLock = false;
+      if (mounted) {
+        setState(() => _pinError = 'أدخل الرمز السري المكون من 4 أرقام للفتح');
+      }
+    }
+  }
+
+  void _onPinDigitTap(String digit) {
+    if (_enteredPin.length >= 4) return;
+    final next = _enteredPin + digit;
+    setState(() {
+      _enteredPin = next;
+      _pinError = '';
+    });
+    if (next.length == 4) {
+      if (next == _pinCode) {
+        setState(() {
+          _isLocked = false;
+          _enteredPin = '';
+          _pinError = '';
+        });
+      } else {
+        Future.delayed(const Duration(milliseconds: 220), () {
+          if (mounted) {
+            setState(() {
+              _enteredPin = '';
+              _pinError = 'الرمز السري غير صحيح، حاول مرة أخرى';
+            });
+          }
+        });
+      }
+    }
+  }
+
+  Future<void> _showForgotPinDialog() async {
+    if ((_recoveryWord ?? '').trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('لم يتم تعيين كلمة استرداد عند إعداد القفل')),
+      );
+      return;
+    }
+    final ctrl = TextEditingController();
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('استرداد الدخول'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'أدخل كلمة الاسترداد الاحتياطية',
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+          FilledButton(
+            onPressed: () {
+              if (ctrl.text.trim().toLowerCase() ==
+                  _recoveryWord!.trim().toLowerCase()) {
+                setState(() {
+                  _pinCode = null;
+                  _isLocked = false;
+                  _enteredPin = '';
+                });
+                _saveSecurity();
+                Navigator.pop(ctx);
+                _snack('تم إلغاء القفل بنجاح، يمكنك تعيين رمز جديد');
+              } else {
+                Navigator.pop(ctx);
+                setState(() => _pinError = 'كلمة الاسترداد غير مطابقة');
+              }
+            },
+            child: const Text('تحقق وفتح'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future> _buildFullBackupPayload() async {
+    final receiptsMap = <String, String>{};
+    for (final b in _boxes) {
+      for (final it in b.items) {
+        final p = it.receiptPath;
+        if (p != null && p.isNotEmpty) {
+          final f = File(p);
+          if (await f.exists()) {
+            final name = p.split('/').last;
+            if (!receiptsMap.containsKey(name)) {
+              try {
+                if (await f.length() <= 4000000) {
+                  receiptsMap[name] = base64Encode(await f.readAsBytes());
+                }
+              } catch (_) {}
+            }
+          }
+        }
+      }
+    }
+    return {
+      'app': 'daftari',
+      'backupFormat': 1,
+      'createdAt': DateTime.now().toIso8601String(),
+      'dataVersion': 6,
+      'baseCurrency': _baseCurrency,
+      'usdToSypRate': _usdToSypRate,
+      'selectedBoxIndex': _selectedBoxIndex,
+      'boxes': _boxes.map((b) => b.toJson()).toList(),
+      'snapshots': _snapshots.map((s) => s.toJson()).toList(),
+      'receiptImages': receiptsMap,
+    };
+  }
+
+  Future<void> _applyBackupPayload(Map<String, dynamic> d) async {
+    final dir = await getApplicationDocumentsDirectory();
+    final rDir = Directory('${dir.path}/receipts');
+    if (!await rDir.exists()) await rDir.create(recursive: true);
+
+    final rawRecs = d['receiptImages'];
+    if (rawRecs is Map) {
+      for (final entry in rawRecs.entries) {
+        try {
+          final fileName = entry.key.toString().split('/').last;
+          final bytes = base64Decode(entry.value.toString());
+          await File('${rDir.path}/$fileName').writeAsBytes(bytes);
+        } catch (_) {}
+      }
+    }
+
+    final loadedBoxes = ((d['boxes'] as List?) ?? [])
+        .whereType()
+        .map((e) => CashBox.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+
+    for (final b in loadedBoxes) {
+      for (final it in b.items) {
+        if (it.receiptPath != null && it.receiptPath!.isNotEmpty) {
+          final name = it.receiptPath!.split('/').last;
+          final candidate = '${rDir.path}/$name';
+          if (File(candidate).existsSync()) {
+            it.receiptPath = candidate;
+          }
+        }
+      }
+    }
+
+    final loadedSnaps = ((d['snapshots'] as List?) ?? [])
+        .whereType()
+        .map((e) => BalanceSnapshot.fromJson(Map<String, dynamic>.from(e)))
+        .toList()
+      ..sort((a, b) => b.date.compareTo(a.date));
+
+    final base = (d['baseCurrency'] ?? kSYP).toString().toUpperCase();
+    final rate = (d['usdToSypRate'] as num?)?.toDouble() ?? 150.0;
+    final idx = (d['selectedBoxIndex'] as num?)?.toInt() ?? -1;
+
+    if (loadedBoxes.isEmpty) {
+      throw Exception('النسخة لا تحتوي على أي حسابات');
+    }
+
+    setState(() {
+      _baseCurrency = base == kUSD ? kUSD : kSYP;
+      _usdToSypRate = rate > 0 ? rate : 150.0;
+      _boxes
+        ..clear()
+        ..addAll(loadedBoxes);
+      _snapshots
+        ..clear()
+        ..addAll(loadedSnaps);
+      _selectedBoxIndex = idx.clamp(-1, _boxes.length - 1);
+      _selectedFilter = 0;
+    });
+    await _saveData();
+  }
+
+  Future<void> _exportFullBackup() async {
+    bool open = true;
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const Center(
+        child: Card(
+          child: Padding(
+            padding: EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CircularProgressIndicator(),
+                SizedBox(height: 12),
+                Text('جاري حزم البيانات وصور الإيصالات...'),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    try {
+      final payload = await _buildFullBackupPayload();
+      final jsonStr = jsonEncode(payload);
+      final tmp = await getTemporaryDirectory();
+      final n = DateTime.now();
+      final stamp =
+          '${n.year}${n.month.toString().padLeft(2, '0')}${n.day.toString().padLeft(2, '0')}_${n.hour.toString().padLeft(2, '0')}${n.minute.toString().padLeft(2, '0')}';
+      final out = File('${tmp.path}/daftari_backup_$stamp.json');
+      await out.writeAsString(jsonStr);
+
+      if (open && mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        open = false;
+      }
+
+      setState(() => _lastBackupDateStr = fmtDateTime(n));
+      await _saveSecurity();
+
+      _suspendAutoLock = true;
+      await Share.shareXFiles(
+        [XFile(out.path)],
+        subject: 'نسخة احتياطية شاملة - دفتري',
+        text: 'نسخة احتياطية شاملة لتطبيق دفتري بتاريخ ${fmtDateTime(n)}',
+      );
+      _suspendAutoLock = false;
+    } catch (e) {
+      _suspendAutoLock = false;
+      if (open && mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+      _snack('تعذّر تصدير النسخة الاحتياطية: $e');
+    }
+  }
+
+  Future<void> _saveLocalRestorePoint({bool silent = false}) async {
+    try {
+      final payload = await _buildFullBackupPayload();
+      final f = await _localBackupFile();
+      await f.writeAsString(jsonEncode(payload));
+      if (mounted) {
+        setState(() {
+          _hasLocalRestorePoint = true;
+          _lastBackupDateStr = fmtDateTime(DateTime.now());
+        });
+      }
+      await _saveSecurity();
+      if (!silent) _snack('تم حفظ نسخة احتياطية محلية سريعة داخل الهاتف');
+    } catch (_) {
+      if (!silent) _snack('تعذّر حفظ النسخة المحلية');
+    }
+  }
+
+  Future<void> _restoreFromLocalPoint() async {
+    try {
+      final f = await _localBackupFile();
+      if (!await f.exists()) {
+        _snack('لا توجد نسخة محلية محفوظة بعد');
+        return;
+      }
+      final decoded = jsonDecode(await f.readAsString());
+      if (decoded is! Map<String, dynamic>) return;
+      await _confirmAndRestoreMap(decoded, sourceLabel: 'النسخة المحلية السريعة');
+    } catch (_) {
+      _snack('تعذّر قراءة النسخة المحلية');
+    }
+  }
+
+  Future<void> _importExternalBackup() async {
+    try {
+      _suspendAutoLock = true;
+      final XFile? picked = await openFile();
+      _suspendAutoLock = false;
+      if (picked == null || !mounted) return;
+
+      final content = await picked.readAsString();
+      final decoded = jsonDecode(content);
+      if (decoded is! Map<String, dynamic> || decoded['boxes'] is! List) {
+        _snack('الملف المختار ليس ملف نسخة احتياطية صالح لدفتري');
+        return;
+      }
+      await _confirmAndRestoreMap(decoded, sourceLabel: picked.name);
+    } catch (_) {
+      _suspendAutoLock = false;
+      _snack('تعذّر قراءة الملف، تأكد من اختيار ملف نسخة دفتري (.json)');
+    }
+  }
+
+  Future<void> _confirmAndRestoreMap(
+    Map<String, dynamic> decoded, {
+    required String sourceLabel,
+  }) async {
+    final boxesList = (decoded['boxes'] as List?) ?? [];
+    int txCount = 0;
+    for (final b in boxesList.whereType()) {
+      txCount += ((b['items'] as List?) ?? []).length;
+    }
+    final recCount = (decoded['receiptImages'] is Map)
+        ? (decoded['receiptImages'] as Map).length
+        : 0;
+    final created = DateTime.tryParse((decoded['createdAt'] ?? '').toString());
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('تأكيد استعادة البيانات'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('المصدر: $sourceLabel',
+                style: const TextStyle(fontWeight: FontWeight.bold)),
+            if (created != null)
+              Text('تاريخ النسخة: ${fmtDateTime(created)}',
+                  style: const TextStyle(fontSize: 12, color: Colors.grey)),
+            const SizedBox(height: 10),
+            Text('• عدد الحسابات: ${boxesList.length}'),
+            Text('• إجمالي السجلات: $txCount'),
+            Text('• صور الإيصالات المضمّنة: $recCount'),
+            const SizedBox(height: 10),
+            const Text(
+              'سيتم حفظ بياناتك الحالية تلقائياً في النقطة المحلية قبل الاستبدال.',
+              style: TextStyle(fontSize: 12, color: Color(0xFF0F6E6E)),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('استعادة الآن'),
+          ),
+        ],
+      ),
+    );
+
+    if (ok == true && mounted) {
+      await _saveLocalRestorePoint(silent: true);
+      await _applyBackupPayload(decoded);
+      _snack('تمت استعادة جميع الحسابات والعمليات والإيصالات بنجاح');
+    }
+  }
+
+  Future<void> _showSetPinDialog() async {
+    final pinCtrl = TextEditingController(text: _pinCode ?? '');
+    final recCtrl = TextEditingController(text: _recoveryWord ?? '');
+    bool bio = _useBiometrics;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setSt) => AlertDialog(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: const Text('إعداد القفل السري والبصمة'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: pinCtrl,
+                  autofocus: true,
+                  maxLength: 4,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: 'الرمز السري (4 أرقام)',
+                    hintText: 'مثال: 1234',
+                    filled: true,
+                    fillColor: const Color(0xFFF4F6F9),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: recCtrl,
+                  decoration: InputDecoration(
+                    labelText: 'كلمة استرداد احتياطية (عند نسيان الرمز)',
+                    hintText: 'مثال: دمشق',
+                    filled: true,
+                    fillColor: const Color(0xFFF4F6F9),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('تفعيل الفتح بالبصمة / قفل الهاتف',
+                      style: TextStyle(fontSize: 13)),
+                  value: bio,
+                  onChanged: (v) => setSt(() => bio = v),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            if (_pinCode != null)
+              TextButton(
+                onPressed: () {
+                  setState(() {
+                    _pinCode = null;
+                    _isLocked = false;
+                  });
+                  _saveSecurity();
+                  Navigator.pop(ctx);
+                  _snack('تم إيقاف قفل التطبيق');
+                },
+                child: const Text('إلغاء القفل',
+                    style: TextStyle(color: Colors.red)),
+              ),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx), child: const Text('تراجع')),
+            FilledButton(
+              onPressed: () {
+                final cleanPin = _normNum(pinCtrl.text.trim());
+                if (!RegExp(r'^\d{4}$').hasMatch(cleanPin)) {
+                  _snack('الرجاء إدخال رمز مكوّن من 4 أرقام بالضبط');
+                  return;
+                }
+                setState(() {
+                  _pinCode = cleanPin;
+                  _recoveryWord = recCtrl.text.trim();
+                  _useBiometrics = bio;
+                });
+                _saveSecurity();
+                Navigator.pop(ctx);
+                _snack('تم تفعيل حماية التطبيق بالرمز السري والبصمة');
+              },
+              child: const Text('حفظ التفعيل'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showSecurityAndBackupCenter() async {
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (context, setSheetSt) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Row(
+                    children: [
+                      Icon(Icons.shield_rounded, color: Color(0xFF0F6E6E)),
+                      SizedBox(width: 8),
+                      Text(
+                        'مركز الحماية والنسخ الاحتياطي',
+                        style: TextStyle(
+                            fontSize: 17, fontWeight: FontWeight.bold),
+                      ),
+                    ],
+                  ),
+                  if (_lastBackupDateStr != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'آخر نسخة احتياطية: $_lastBackupDateStr',
+                      style:
+                          const TextStyle(fontSize: 12, color: Color(0xFF1B8A5A)),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  const Text('النسخ الاحتياطي والاستعادة',
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF6B7A8C))),
+                  const SizedBox(height: 8),
+                  Card(
+                    elevation: 0,
+                    color: const Color(0xFFF4F6F9),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16)),
+                    child: Column(
+                      children: [
+                        ListTile(
+                          leading: const Icon(Icons.cloud_upload_rounded,
+                              color: Color(0xFF0F6E6E)),
+                          title: const Text('تصدير ومشاركة نسخة احتياطية شاملة',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 13.5)),
+                          subtitle: const Text(
+                              'تشمل الحسابات والعمليات وصور الإيصالات (واتساب / Drive)',
+                              style: TextStyle(fontSize: 11.5)),
+                          onTap: () {
+                            Navigator.pop(sheetCtx);
+                            _exportFullBackup();
+                          },
+                        ),
+                        const Divider(height: 1),
+                        ListTile(
+                          leading: const Icon(Icons.folder_open_rounded,
+                              color: Color(0xFF2B6CB0)),
+                          title: const Text('استعادة نسخة احتياطية من ملف',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 13.5)),
+                          subtitle: const Text(
+                              'اختيار ملف نسخة محفوظ سابقاً على الهاتف',
+                              style: TextStyle(fontSize: 11.5)),
+                          onTap: () {
+                            Navigator.pop(sheetCtx);
+                            _importExternalBackup();
+                          },
+                        ),
+                        const Divider(height: 1),
+                        ListTile(
+                          leading: const Icon(Icons.save_rounded,
+                              color: Color(0xFF1B8A5A)),
+                          title: const Text('حفظ نقطة استعادة محلية فورية',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 13.5)),
+                          subtitle: Text(
+                              _hasLocalRestorePoint
+                                  ? 'توجد نقطة محلية جاهزة — اضغط لتحديثها'
+                                  : 'حفظ سريع داخل ذاكرة التطبيق',
+                              style: const TextStyle(fontSize: 11.5)),
+                          trailing: _hasLocalRestorePoint
+                              ? TextButton(
+                                  onPressed: () {
+                                    Navigator.pop(sheetCtx);
+                                    _restoreFromLocalPoint();
+                                  },
+                                  child: const Text('استرجاع'),
+                                )
+                              : null,
+                          onTap: () async {
+                            await _saveLocalRestorePoint();
+                            setSheetSt(() {});
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  const Text('حماية وقفل التطبيق',
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF6B7A8C))),
+                  const SizedBox(height: 8),
+                  Card(
+                    elevation: 0,
+                    color: const Color(0xFFF4F6F9),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16)),
+                    child: Column(
+                      children: [
+                        ListTile(
+                          leading: Icon(
+                            _pinCode != null
+                                ? Icons.lock_rounded
+                                : Icons.lock_open_rounded,
+                            color: _pinCode != null
+                                ? const Color(0xFF1B8A5A)
+                                : Colors.orange.shade800,
+                          ),
+                          title: Text(
+                            _pinCode != null
+                                ? 'القفل مفعّل (رمز سري + بصمة)'
+                                : 'تفعيل قفل التطبيق بالرمز والبصمة',
+                            style: const TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 13.5),
+                          ),
+                          subtitle: Text(
+                            _pinCode != null
+                                ? 'اضغط لتغيير الرمز أو إيقاف القفل'
+                                : 'حماية حساباتك من التطفل عند فتح التطبيق',
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          onTap: () {
+                            Navigator.pop(sheetCtx);
+                            _showSetPinDialog();
+                          },
+                        ),
+                        if (_pinCode != null) ...[
+                          const Divider(height: 1),
+                          ListTile(
+                            leading: const Icon(Icons.phonelink_lock_rounded,
+                                color: Color(0xFFD64545)),
+                            title: const Text('قفل التطبيق الآن فوراً',
+                                style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 13.5)),
+                            onTap: () {
+                              Navigator.pop(sheetCtx);
+                              setState(() {
+                                _isLocked = true;
+                                _enteredPin = '';
+                                _pinError = '';
+                              });
+                            },
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _exportHtmlPdf({
+    required String html,
+    required String filePrefix,
+    required String docTitle,
+    required bool share,
+  }) async {
+    bool open = true;
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const Center(
+        child: Card(
+          child: Padding(
+            padding: EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CircularProgressIndicator(),
+                SizedBox(height: 12),
+                Text('جاري إنشاء ملف PDF...'),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    try {
+      _suspendAutoLock = true;
+      final Uint8List bytes =
+          await Printing.convertHtml(format: PdfPageFormat.a4, html: html);
+      if (open && mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        open = false;
+      }
+      final n = DateTime.now();
+      final name =
+          '${filePrefix}_${n.year}${n.month.toString().padLeft(2, '0')}${n.day.toString().padLeft(2, '0')}_${n.hour}${n.minute}.pdf';
+      if (share) {
+        await Printing.sharePdf(bytes: bytes, filename: name);
+      } else {
+        await Printing.layoutPdf(
+            name: docTitle,
+            format: PdfPageFormat.a4,
+            onLayout: (_) async => bytes);
+      }
+      _suspendAutoLock = false;
+    } catch (e) {
+      _suspendAutoLock = false;
+      if (open && mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+      _snack('تعذّر تصدير PDF: $e');
+    }
   }
 
   String _normNum(String s) {
@@ -656,7 +1455,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setSt) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
           title: const Text('سعر الصرف والعملة (SYP / USD)'),
           content: SingleChildScrollView(
             child: Column(
@@ -735,7 +1535,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setSt) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
           title: Text(editBox == null ? 'إضافة حساب جديد' : 'تعديل الحساب'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -856,7 +1657,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     );
   }
 
-  Future<void> _showTransferDialog({double? initAmt, int? initFrom, String? initNote}) async {
+  Future<void> _showTransferDialog(
+      {double? initAmt, int? initFrom, String? initNote}) async {
     if (_boxes.length < 2) {
       final otherCurr = _boxes.first.currency == kUSD ? kSYP : kUSD;
       final otherName = otherCurr == kSYP ? 'حساب الليرة' : 'حساب الدولار';
@@ -864,7 +1666,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
       _saveData();
     }
 
-    int fromIdx = initFrom ?? (_isMaster ? 0 : _selectedBoxIndex.clamp(0, _boxes.length - 1));
+    int fromIdx =
+        initFrom ?? (_isMaster ? 0 : _selectedBoxIndex.clamp(0, _boxes.length - 1));
     int toIdx = fromIdx == 0 ? 1 : 0;
     final amtCtrl = TextEditingController(
         text: initAmt != null ? fmtNum(initAmt).replaceAll(',', '') : '');
@@ -878,8 +1681,9 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
         builder: (context, setSt) {
           final fBox = _boxes[fromIdx];
           final tBox = _boxes[toIdx];
-          final amt =
-              double.tryParse(_normNum(amtCtrl.text.trim().replaceAll(',', ''))) ?? 0;
+          final amt = double.tryParse(
+                  _normNum(amtCtrl.text.trim().replaceAll(',', ''))) ??
+              0;
           final r = double.tryParse(
                   _normNum(rateCtrl.text.trim().replaceAll(',', ''))) ??
               _usdToSypRate;
@@ -915,7 +1719,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
           }
 
           return AlertDialog(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
             title: const Text('تحويل وتصريف بين الحسابات'),
             content: SingleChildScrollView(
               child: Column(
@@ -1079,7 +1884,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
             var list = _getEntries(allBoxes);
             if (s != null && e != null) {
               list = list
-                  .where((x) => !x.item.date.isBefore(s!) && !x.item.date.isAfter(e!))
+                  .where(
+                      (x) => !x.item.date.isBefore(s!) && !x.item.date.isAfter(e!))
                   .toList();
             }
 
@@ -1103,7 +1909,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
             }
 
             final actual = allBoxes
-                ? _boxes.fold(0.0, (a, b) => a + b.balanceIn(sumCurr, _usdToSypRate))
+                ? _boxes.fold(
+                    0.0, (a, b) => a + b.balanceIn(sumCurr, _usdToSypRate))
                 : _curBox.balanceIn(sumCurr, _usdToSypRate);
             final title = allBoxes
                 ? 'التقرير الشامل الموحّد — الصندوق الرئيسي'
@@ -1125,8 +1932,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
               withReceipts: withReceipts,
             );
 
-            await exportHtmlAsPdf(
-              context: this.context,
+            await _exportHtmlPdf(
               html: html,
               filePrefix: 'daftari_$sumCurr',
               docTitle: title,
@@ -1144,7 +1950,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                   children: [
                     const Row(
                       children: [
-                        Icon(Icons.picture_as_pdf_rounded, color: Color(0xFFD64545)),
+                        Icon(Icons.picture_as_pdf_rounded,
+                            color: Color(0xFFD64545)),
                         SizedBox(width: 8),
                         Text('تصدير كشف حساب PDF',
                             style: TextStyle(
@@ -1154,12 +1961,14 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                     const SizedBox(height: 14),
                     if (!_isMaster) ...[
                       const Text('نطاق الكشف:',
-                          style: TextStyle(fontSize: 12, color: Color(0xFF6B7A8C))),
+                          style:
+                              TextStyle(fontSize: 12, color: Color(0xFF6B7A8C))),
                       const SizedBox(height: 6),
                       Row(
                         children: [
                           ChoiceChip(
-                            label: Text('${_curBox.name} (${_curBox.currency})'),
+                            label:
+                                Text('${_curBox.name} (${_curBox.currency})'),
                             selected: !allBoxes,
                             onSelected: (_) => setSt(() => allBoxes = false),
                           ),
@@ -1175,7 +1984,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                     ],
                     Text(
                       'اختر عملة هذا الملف (الصرف: 1\$ = ${fmtNum(_usdToSypRate)} ل.س):',
-                      style: const TextStyle(fontSize: 12, color: Color(0xFF6B7A8C)),
+                      style:
+                          const TextStyle(fontSize: 12, color: Color(0xFF6B7A8C)),
                     ),
                     const SizedBox(height: 6),
                     Wrap(
@@ -1201,7 +2011,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                     ),
                     const SizedBox(height: 12),
                     const Text('الفترة الزمنية:',
-                        style: TextStyle(fontSize: 12, color: Color(0xFF6B7A8C))),
+                        style:
+                            TextStyle(fontSize: 12, color: Color(0xFF6B7A8C))),
                     const SizedBox(height: 6),
                     Wrap(
                       spacing: 6,
@@ -1444,7 +2255,9 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
 
   Future<void> _pickReceipt(TransactionItem item, ImageSource src) async {
     try {
+      _suspendAutoLock = true;
       final picked = await _picker.pickImage(source: src, imageQuality: 80);
+      _suspendAutoLock = false;
       if (picked != null && mounted) {
         final dir = await getApplicationDocumentsDirectory();
         final rDir = Directory('${dir.path}/receipts');
@@ -1459,6 +2272,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
         _saveData();
       }
     } catch (_) {
+      _suspendAutoLock = false;
       _snack('تعذّر فتح الكاميرا أو المعرض');
     }
   }
@@ -1611,24 +2425,45 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
         builder: (context, setSt) => SafeArea(
           child: DraggableScrollableSheet(
             expand: false,
-            initialChildSize: 0.7,
+            initialChildSize: 0.72,
             builder: (_, scrollCtrl) => Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text('سجل ومقارنة الأرصدة',
-                          style: TextStyle(
-                              fontSize: 17, fontWeight: FontWeight.bold)),
-                      TextButton.icon(
-                        onPressed: () => setSt(() =>
-                            viewCurr = viewCurr == kSYP ? kUSD : kSYP),
-                        icon: const Icon(Icons.sync_alt_rounded, size: 16),
-                        label: Text('عرض بـ $viewCurr'),
+                      const Expanded(
+                        child: Text('سجل ومقارنة الأرصدة',
+                            style: TextStyle(
+                                fontSize: 17, fontWeight: FontWeight.bold)),
                       ),
+                      TextButton.icon(
+                        onPressed: () => setSt(
+                            () => viewCurr = viewCurr == kSYP ? kUSD : kSYP),
+                        icon: const Icon(Icons.sync_alt_rounded, size: 16),
+                        label: Text(viewCurr),
+                      ),
+                      if (_snapshots.isNotEmpty)
+                        IconButton(
+                          tooltip: 'تصدير المقارنة PDF',
+                          icon: const Icon(Icons.picture_as_pdf_rounded,
+                              color: Color(0xFFD64545)),
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            final html = buildComparisonHtml(
+                              snapshots: _snapshots,
+                              curr: viewCurr,
+                              fallbackRate: _usdToSypRate,
+                            );
+                            _exportHtmlPdf(
+                              html: html,
+                              filePrefix: 'daftari_compare_$viewCurr',
+                              docTitle: 'تقرير مقارنة الأرصدة ($viewCurr)',
+                              share: true,
+                            );
+                          },
+                        ),
                     ],
                   ),
                   const SizedBox(height: 8),
@@ -1673,7 +2508,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                                           textDirection: TextDirection.ltr,
                                           child: Text(
                                             'الفرق: ${fmtSigned(diff, viewCurr)}',
-                                            style: const TextStyle(fontSize: 11),
+                                            style:
+                                                const TextStyle(fontSize: 11),
                                           ),
                                         ),
                                     ],
@@ -1731,10 +2567,169 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     }
   }
 
+  Widget _buildLockScreen() {
+    Widget keyBtn(String label, {VoidCallback? onTap, IconData? icon}) {
+      return InkWell(
+        onTap: onTap ?? () => _onPinDigitTap(label),
+        borderRadius: BorderRadius.circular(40),
+        child: Container(
+          width: 72,
+          height: 72,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            shape: BoxShape.circle,
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withAlpha(12),
+                blurRadius: 8,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: icon != null
+              ? Icon(icon, size: 26, color: const Color(0xFF0F6E6E))
+              : Text(
+                  label,
+                  style: const TextStyle(
+                    fontSize: 24,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFF1A2530),
+                  ),
+                ),
+        ),
+      );
+    }
+
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(18),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0F6E6E).withAlpha(25),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(Icons.lock_rounded,
+                      size: 42, color: Color(0xFF0F6E6E)),
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'دفتري محمي',
+                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'أدخل الرمز السري أو استخدم البصمة للمتابعة',
+                  style: TextStyle(fontSize: 13, color: Color(0xFF6B7A8C)),
+                ),
+                const SizedBox(height: 22),
+                Directionality(
+                  textDirection: TextDirection.ltr,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: List.generate(4, (i) {
+                      final filled = i < _enteredPin.length;
+                      return Container(
+                        width: 18,
+                        height: 18,
+                        margin: const EdgeInsets.symmetric(horizontal: 8),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: filled
+                              ? const Color(0xFF0F6E6E)
+                              : Colors.grey.shade300,
+                        ),
+                      );
+                    }),
+                  ),
+                ),
+                if (_pinError.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text(_pinError,
+                      style: const TextStyle(color: Colors.red, fontSize: 12)),
+                ],
+                const SizedBox(height: 26),
+                Directionality(
+                  textDirection: TextDirection.ltr,
+                  child: Column(
+                    children: [
+                      for (final row in const [
+                        ['1', '2', '3'],
+                        ['4', '5', '6'],
+                        ['7', '8', '9'],
+                      ])
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 14),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              keyBtn(row[0]),
+                              const SizedBox(width: 22),
+                              keyBtn(row[1]),
+                              const SizedBox(width: 22),
+                              keyBtn(row[2]),
+                            ],
+                          ),
+                        ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          keyBtn(
+                            '',
+                            icon: Icons.fingerprint_rounded,
+                            onTap: _tryBiometricUnlock,
+                          ),
+                          const SizedBox(width: 22),
+                          keyBtn('0'),
+                          const SizedBox(width: 22),
+                          keyBtn(
+                            '',
+                            icon: Icons.backspace_outlined,
+                            onTap: () {
+                              if (_enteredPin.isNotEmpty) {
+                                setState(() => _enteredPin = _enteredPin
+                                    .substring(0, _enteredPin.length - 1));
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 18),
+                if (_useBiometrics && _biometricAvailable)
+                  TextButton.icon(
+                    onPressed: _tryBiometricUnlock,
+                    icon: const Icon(Icons.fingerprint_rounded),
+                    label: const Text('فتح بالبصمة'),
+                  ),
+                if ((_recoveryWord ?? '').trim().isNotEmpty)
+                  TextButton(
+                    onPressed: _showForgotPinDialog,
+                    child: const Text('نسيت الرمز السري؟'),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_isLoading) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+    if (_isLocked) {
+      return _buildLockScreen();
     }
 
     final dispCurr = _isMaster ? _baseCurrency : _curBox.currency;
@@ -1768,28 +2763,34 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
           ),
         ),
         actions: [
+          if (_pinCode != null)
+            IconButton(
+              tooltip: 'قفل فوري',
+              onPressed: () => setState(() {
+                _isLocked = true;
+                _enteredPin = '';
+                _pinError = '';
+              }),
+              icon: const Icon(Icons.lock_outline_rounded,
+                  color: Color(0xFF1A2530)),
+            ),
+          IconButton(
+            tooltip: 'الحماية والنسخ الاحتياطي',
+            onPressed: _showSecurityAndBackupCenter,
+            icon: const Icon(Icons.shield_outlined, color: Color(0xFF0F6E6E)),
+          ),
           IconButton(
             tooltip: 'كشف حساب PDF',
             onPressed: _showExportPdfSheet,
             icon: const Icon(Icons.picture_as_pdf_rounded,
                 color: Color(0xFFD64545)),
           ),
-          IconButton(
-            tooltip: 'سعر الصرف (1\$ = ${fmtNum(_usdToSypRate)} ل.س)',
-            onPressed: _showRateAndCurrencyDialog,
-            icon: const Icon(Icons.currency_exchange_rounded,
-                color: Color(0xFF0F6E6E)),
-          ),
-          IconButton(
-            tooltip: 'تحويل بين الحسابات',
-            onPressed: () => _showTransferDialog(),
-            icon:
-                const Icon(Icons.swap_horiz_rounded, color: Color(0xFF2B6CB0)),
-          ),
           PopupMenuButton<String>(
             onSelected: (v) {
+              if (v == 'backup') _showSecurityAndBackupCenter();
               if (v == 'pdf') _showExportPdfSheet();
               if (v == 'rate') _showRateAndCurrencyDialog();
+              if (v == 'transfer') _showTransferDialog();
               if (v == 'edit' && !_isMaster) {
                 _showAddOrEditBoxDialog(editBox: _curBox);
               }
@@ -1803,9 +2804,14 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
             },
             itemBuilder: (_) => [
               const PopupMenuItem(
+                  value: 'backup',
+                  child: Text('الحماية والنسخ الاحتياطي الشامل')),
+              const PopupMenuItem(
                   value: 'pdf', child: Text('تصدير كشف حساب PDF')),
               const PopupMenuItem(
                   value: 'rate', child: Text('تعديل سعر الصرف (1\$ / ل.س)')),
+              const PopupMenuItem(
+                  value: 'transfer', child: Text('تحويل بين الحسابات')),
               if (!_isMaster)
                 const PopupMenuItem(
                     value: 'edit', child: Text('تعديل اسم وعملة الحساب')),
@@ -1854,7 +2860,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                 final idx = i - 1;
                 final b = _boxes[idx];
                 return ChoiceChip(
-                  label: Text('${b.name} (${fmtSigned(b.balance, b.currency)})'),
+                  label:
+                      Text('${b.name} (${fmtSigned(b.balance, b.currency)})'),
                   selected: _selectedBoxIndex == idx,
                   onSelected: (_) {
                     setState(() {
@@ -1967,14 +2974,22 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                 Row(
                   children: [
                     for (final btn in [
-                      (Icons.swap_horiz_rounded, 'تحويل', () => _showTransferDialog()),
+                      (
+                        Icons.swap_horiz_rounded,
+                        'تحويل',
+                        () => _showTransferDialog()
+                      ),
                       (Icons.bookmark_add_outlined, 'حفظ', _saveSnapshotDialog),
                       (
                         Icons.compare_arrows_rounded,
                         'مقارنة (${_snapshots.length})',
                         _openComparisonSheet
                       ),
-                      (Icons.picture_as_pdf_rounded, 'كشف PDF', _showExportPdfSheet),
+                      (
+                        Icons.picture_as_pdf_rounded,
+                        'كشف PDF',
+                        _showExportPdfSheet
+                      ),
                     ])
                       Expanded(
                         child: Padding(
@@ -2081,7 +3096,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                                 const SizedBox(width: 10),
                                 Expanded(
                                   child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
                                       Text(it.title,
                                           style: const TextStyle(
@@ -2099,7 +3115,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                                   child: Text(
                                     '${it.isIncome ? '+' : '-'}${fmtNum(it.amount)} ${b.currency}',
                                     style: TextStyle(
-                                        fontWeight: FontWeight.bold, color: col),
+                                        fontWeight: FontWeight.bold,
+                                        color: col),
                                   ),
                                 ),
                                 IconButton(
