@@ -17,10 +17,13 @@ class DaftariApp extends StatelessWidget {
         colorSchemeSeed: Colors.teal,
         useMaterial3: true,
       ),
-      home: const Directionality(
-        textDirection: TextDirection.rtl,
-        child: AccountingHomePage(),
-      ),
+      builder: (context, child) {
+        return Directionality(
+          textDirection: TextDirection.rtl,
+          child: child!,
+        );
+      },
+      home: const AccountingHomePage(),
     );
   }
 }
@@ -39,6 +42,22 @@ class TransactionItem {
   });
 }
 
+class CashBox {
+  String name;
+  final List<TransactionItem> items;
+
+  CashBox({required this.name, List<TransactionItem>? items})
+      : items = items ?? [];
+
+  double get totalIncome =>
+      items.where((e) => e.isIncome).fold(0.0, (sum, e) => sum + e.amount);
+
+  double get totalExpense =>
+      items.where((e) => !e.isIncome).fold(0.0, (sum, e) => sum + e.amount);
+
+  double get balance => totalIncome - totalExpense;
+}
+
 class AccountingHomePage extends StatefulWidget {
   const AccountingHomePage({super.key});
 
@@ -49,16 +68,14 @@ class AccountingHomePage extends StatefulWidget {
 class _AccountingHomePageState extends State<AccountingHomePage> {
   final TextEditingController _controller = TextEditingController();
   final stt.SpeechToText _speech = stt.SpeechToText();
-  final List<TransactionItem> _items = [];
+
+  final List<CashBox> _boxes = [
+    CashBox(name: 'الصندوق الرئيسي'),
+  ];
+  int _selectedBoxIndex = 0;
   bool _isListening = false;
 
-  double get _totalIncome =>
-      _items.where((e) => e.isIncome).fold(0, (sum, e) => sum + e.amount);
-
-  double get _totalExpense =>
-      _items.where((e) => !e.isIncome).fold(0, (sum, e) => sum + e.amount);
-
-  double get _balance => _totalIncome - _totalExpense;
+  CashBox get _currentBox => _boxes[_selectedBoxIndex];
 
   String _normalizeArabicNumbers(String input) {
     const arabic = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
@@ -87,11 +104,21 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     final amount = double.tryParse(match.group(0)!) ?? 0;
     if (amount <= 0) return;
 
-    final incomeWords = ['دخل', 'قبضت', 'قبض', 'إيراد', 'ايراد', 'مبيعات', 'ربح', 'له', 'وارد'];
+    final incomeWords = [
+      'دخل',
+      'قبضت',
+      'قبض',
+      'إيراد',
+      'ايراد',
+      'مبيعات',
+      'ربح',
+      'له',
+      'وارد',
+    ];
     final isIncome = incomeWords.any((word) => text.contains(word));
 
     setState(() {
-      _items.insert(
+      _currentBox.items.insert(
         0,
         TransactionItem(
           title: rawText.trim(),
@@ -133,17 +160,165 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     }
   }
 
+  Future<void> _showAddBoxDialog() async {
+    final nameController = TextEditingController();
+    await showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('إضافة صندوق جديد'),
+        content: TextField(
+          controller: nameController,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: 'مثال: صندوق المحل أو صندوق المنزل',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final name = nameController.text.trim();
+              if (name.isNotEmpty) {
+                setState(() {
+                  _boxes.add(CashBox(name: name));
+                  _selectedBoxIndex = _boxes.length - 1;
+                });
+                Navigator.pop(context);
+              }
+            },
+            child: const Text('إضافة'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showRenameBoxDialog() async {
+    final nameController = TextEditingController(text: _currentBox.name);
+    await showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('تغيير اسم الصندوق'),
+        content: TextField(
+          controller: nameController,
+          autofocus: true,
+          decoration: const InputDecoration(
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final name = nameController.text.trim();
+              if (name.isNotEmpty) {
+                setState(() {
+                  _currentBox.name = name;
+                });
+                Navigator.pop(context);
+              }
+            },
+            child: const Text('حفظ'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _confirmDeleteBox() async {
+    if (_boxes.length <= 1) return;
+    await showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('حذف الصندوق'),
+        content: Text('هل تريد حذف "${_currentBox.name}" مع جميع عملياته؟'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () {
+              setState(() {
+                _boxes.removeAt(_selectedBoxIndex);
+                if (_selectedBoxIndex >= _boxes.length) {
+                  _selectedBoxIndex = _boxes.length - 1;
+                }
+              });
+              Navigator.pop(context);
+            },
+            child: const Text('حذف'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final box = _currentBox;
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('دفتري - المحاسبة الصوتية'),
-        centerTitle: true,
+        title: Text(box.name),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.edit_outlined),
+            tooltip: 'تعديل اسم الصندوق',
+            onPressed: _showRenameBoxDialog,
+          ),
+          if (_boxes.length > 1)
+            IconButton(
+              icon: const Icon(Icons.delete_outline),
+              tooltip: 'حذف الصندوق',
+              onPressed: _confirmDeleteBox,
+            ),
+        ],
       ),
       body: Column(
         children: [
+          SizedBox(
+            height: 54,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              itemCount: _boxes.length + 1,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                if (index == _boxes.length) {
+                  return ActionChip(
+                    avatar: const Icon(Icons.add, size: 18),
+                    label: const Text('صندوق جديد'),
+                    onPressed: _showAddBoxDialog,
+                  );
+                }
+                final isSelected = index == _selectedBoxIndex;
+                return ChoiceChip(
+                  label: Text(_boxes[index].name),
+                  selected: isSelected,
+                  onSelected: (_) {
+                    setState(() => _selectedBoxIndex = index);
+                  },
+                );
+              },
+            ),
+          ),
           Container(
-            margin: const EdgeInsets.all(12),
+            margin: const EdgeInsets.fromLTRB(12, 6, 12, 12),
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
               color: Colors.teal.shade50,
@@ -152,9 +327,9 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceAround,
               children: [
-                _buildStat('الدخل', _totalIncome, Colors.green),
-                _buildStat('المصاريف', _totalExpense, Colors.red),
-                _buildStat('الصافي', _balance, Colors.teal),
+                _buildStat('الدخل', box.totalIncome, Colors.green),
+                _buildStat('المصاريف', box.totalExpense, Colors.red),
+                _buildStat('الصافي', box.balance, Colors.teal),
               ],
             ),
           ),
@@ -165,9 +340,9 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                 Expanded(
                   child: TextField(
                     controller: _controller,
-                    decoration: const InputDecoration(
-                      hintText: 'مثال: صرفت 5000 خبز أو قبضت 10000',
-                      border: OutlineInputBorder(),
+                    decoration: InputDecoration(
+                      hintText: 'سجّل في ${box.name}: صرفت 5000 خبز',
+                      border: const OutlineInputBorder(),
                     ),
                     onSubmitted: _processCommand,
                   ),
@@ -192,17 +367,17 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
           ),
           const SizedBox(height: 12),
           Expanded(
-            child: _items.isEmpty
-                ? const Center(
+            child: box.items.isEmpty
+                ? Center(
                     child: Text(
-                      'لا توجد عمليات بعد.\nاكتب أو اضغط على الميكروفون وقل: صرفت 5000 خبز',
+                      'لا توجد عمليات في "${box.name}" بعد.\nاكتب أو اضغط على الميكروفون وقل: صرفت 5000 خبز',
                       textAlign: TextAlign.center,
                     ),
                   )
                 : ListView.builder(
-                    itemCount: _items.length,
+                    itemCount: box.items.length,
                     itemBuilder: (context, index) {
-                      final item = _items[index];
+                      final item = box.items[index];
                       return Card(
                         margin: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 4),
@@ -235,7 +410,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                               IconButton(
                                 icon: const Icon(Icons.delete_outline),
                                 onPressed: () {
-                                  setState(() => _items.removeAt(index));
+                                  setState(() => box.items.removeAt(index));
                                 },
                               ),
                             ],
