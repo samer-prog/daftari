@@ -117,6 +117,86 @@ class CashBox {
   }
 }
 
+class BalanceSnapshot {
+  final String id;
+  final DateTime date;
+  final String label;
+  final double totalBalance;
+  final double totalIncome;
+  final double totalExpense;
+  final Map<String, double> boxBalances;
+
+  BalanceSnapshot({
+    required this.id,
+    required this.date,
+    required this.label,
+    required this.totalBalance,
+    required this.totalIncome,
+    required this.totalExpense,
+    required this.boxBalances,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'date': date.toIso8601String(),
+        'label': label,
+        'totalBalance': totalBalance,
+        'totalIncome': totalIncome,
+        'totalExpense': totalExpense,
+        'boxBalances': boxBalances,
+      };
+
+  factory BalanceSnapshot.fromJson(Map<String, dynamic> json) {
+    final rawMap = (json['boxBalances'] as Map?) ?? {};
+    final parsedBoxes = <String, double>{};
+    rawMap.forEach((key, value) {
+      parsedBoxes[key.toString()] = (value as num?)?.toDouble() ?? 0.0;
+    });
+    return BalanceSnapshot(
+      id: (json['id'] ?? DateTime.now().microsecondsSinceEpoch.toString())
+          .toString(),
+      date: DateTime.tryParse((json['date'] ?? '').toString()) ?? DateTime.now(),
+      label: (json['label'] ?? '').toString(),
+      totalBalance: (json['totalBalance'] as num?)?.toDouble() ?? 0.0,
+      totalIncome: (json['totalIncome'] as num?)?.toDouble() ?? 0.0,
+      totalExpense: (json['totalExpense'] as num?)?.toDouble() ?? 0.0,
+      boxBalances: parsedBoxes,
+    );
+  }
+}
+
+class _BoxTransactionEntry {
+  final CashBox box;
+  final TransactionItem item;
+
+  _BoxTransactionEntry({required this.box, required this.item});
+}
+
+String formatAmount(double value) {
+  final isNegative = value < 0;
+  final absVal = value.abs();
+  final isWhole = absVal == absVal.truncateToDouble();
+  final raw = isWhole ? absVal.toStringAsFixed(0) : absVal.toStringAsFixed(2);
+  final parts = raw.split('.');
+  final intPart = parts[0].replaceAllMapped(
+    RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
+    (m) => '${m[1]},',
+  );
+  final formatted = parts.length > 1 ? '$intPart.${parts[1]}' : intPart;
+  return isNegative ? '-$formatted' : formatted;
+}
+
+String formatSignedAmount(double value) {
+  if (value > 0) return '+${formatAmount(value)}';
+  return formatAmount(value);
+}
+
+String formatDateOnly(DateTime dt) {
+  final m = dt.month.toString().padLeft(2, '0');
+  final d = dt.day.toString().padLeft(2, '0');
+  return '${dt.year}/$m/$d';
+}
+
 class AccountingHomePage extends StatefulWidget {
   const AccountingHomePage({super.key});
 
@@ -130,23 +210,54 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
   final ImagePicker _picker = ImagePicker();
 
   final List<CashBox> _boxes = [
-    CashBox(name: 'الصندوق الرئيسي'),
+    CashBox(name: 'الصندوق العام'),
   ];
-  int _selectedBoxIndex = 0;
+  final List<BalanceSnapshot> _snapshots = [];
+
+  // -1 يعني الصندوق الرئيسي (محصلة كل الصناديق)
+  int _selectedBoxIndex = -1;
   int _selectedFilter = 0; // 0: الكل، 1: الدخل، 2: المصاريف
   bool _isListening = false;
   bool _isLoading = true;
 
+  bool get _isMasterSelected => _selectedBoxIndex == -1;
   CashBox get _currentBox => _boxes[_selectedBoxIndex];
 
-  List<TransactionItem> get _filteredItems {
+  double get _allBoxesIncome =>
+      _boxes.fold(0.0, (sum, box) => sum + box.totalIncome);
+
+  double get _allBoxesExpense =>
+      _boxes.fold(0.0, (sum, box) => sum + box.totalExpense);
+
+  double get _allBoxesBalance =>
+      _boxes.fold(0.0, (sum, box) => sum + box.balance);
+
+  int get _allTransactionsCount =>
+      _boxes.fold(0, (sum, box) => sum + box.items.length);
+
+  List<_BoxTransactionEntry> get _filteredEntries {
+    final List<_BoxTransactionEntry> entries = [];
+    if (_isMasterSelected) {
+      for (final box in _boxes) {
+        for (final item in box.items) {
+          entries.add(_BoxTransactionEntry(box: box, item: item));
+        }
+      }
+      entries.sort((a, b) => b.item.date.compareTo(a.item.date));
+    } else {
+      final box = _currentBox;
+      for (final item in box.items) {
+        entries.add(_BoxTransactionEntry(box: box, item: item));
+      }
+    }
+
     if (_selectedFilter == 1) {
-      return _currentBox.items.where((e) => e.isIncome).toList();
+      return entries.where((e) => e.item.isIncome).toList();
     }
     if (_selectedFilter == 2) {
-      return _currentBox.items.where((e) => !e.isIncome).toList();
+      return entries.where((e) => !e.item.isIncome).toList();
     }
-    return _currentBox.items;
+    return entries;
   }
 
   @override
@@ -167,27 +278,49 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
         final content = await file.readAsString();
         final decoded = jsonDecode(content);
         if (decoded is Map<String, dynamic>) {
+          final dataVersion = (decoded['dataVersion'] as num?)?.toInt() ?? 1;
           final rawBoxes = (decoded['boxes'] as List?) ?? [];
           final loadedBoxes = rawBoxes
               .whereType()
               .map((e) => CashBox.fromJson(Map<String, dynamic>.from(e)))
               .toList();
+
           if (loadedBoxes.isNotEmpty) {
-            final savedIndex =
-                (decoded['selectedBoxIndex'] as num?)?.toInt() ?? 0;
-            if (mounted) {
-              setState(() {
+            if (dataVersion < 2 && loadedBoxes[0].name == 'الصندوق الرئيسي') {
+              loadedBoxes[0].name = 'الصندوق العام';
+            }
+          }
+
+          final rawSnapshots = (decoded['snapshots'] as List?) ?? [];
+          final loadedSnapshots = rawSnapshots
+              .whereType()
+              .map((e) =>
+                  BalanceSnapshot.fromJson(Map<String, dynamic>.from(e)))
+              .toList();
+          loadedSnapshots.sort((a, b) => b.date.compareTo(a.date));
+
+          final savedIndex =
+              (decoded['selectedBoxIndex'] as num?)?.toInt() ?? -1;
+
+          if (mounted) {
+            setState(() {
+              if (loadedBoxes.isNotEmpty) {
                 _boxes
                   ..clear()
                   ..addAll(loadedBoxes);
-                _selectedBoxIndex = savedIndex.clamp(0, _boxes.length - 1);
-              });
-            }
+              }
+              _snapshots
+                ..clear()
+                ..addAll(loadedSnapshots);
+              _selectedBoxIndex = dataVersion < 2
+                  ? -1
+                  : savedIndex.clamp(-1, _boxes.length - 1);
+            });
           }
         }
       }
     } catch (_) {
-      // الاحتفاظ بالصندوق الافتراضي في حال عدم وجود ملف سابق
+      // الاحتفاظ بالإعدادات الافتراضية
     } finally {
       if (mounted) {
         setState(() => _isLoading = false);
@@ -199,27 +332,15 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     try {
       final file = await _getDataFile();
       final payload = {
+        'dataVersion': 2,
         'selectedBoxIndex': _selectedBoxIndex,
         'boxes': _boxes.map((b) => b.toJson()).toList(),
+        'snapshots': _snapshots.map((s) => s.toJson()).toList(),
       };
       await file.writeAsString(jsonEncode(payload));
     } catch (_) {
       // تجاهل أخطاء الكتابة المؤقتة
     }
-  }
-
-  String _formatAmount(double value) {
-    final isNegative = value < 0;
-    final absVal = value.abs();
-    final isWhole = absVal == absVal.truncateToDouble();
-    final raw = isWhole ? absVal.toStringAsFixed(0) : absVal.toStringAsFixed(2);
-    final parts = raw.split('.');
-    final intPart = parts[0].replaceAllMapped(
-      RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
-      (m) => '${m[1]},',
-    );
-    final formatted = parts.length > 1 ? '$intPart.${parts[1]}' : intPart;
-    return isNegative ? '-$formatted' : formatted;
   }
 
   String _formatDateTime(DateTime dt) {
@@ -238,17 +359,109 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     return result;
   }
 
-  void _showSnack(String message) {
+  void _showSnack(String message, {SnackBarAction? action}) {
+    ScaffoldMessenger.of(context).clearSnackBars();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         content: Text(message),
+        action: action,
       ),
     );
   }
 
-  void _processCommand(String rawText) {
+  Future<CashBox?> _chooseTargetBoxSheet(String transactionTitle) async {
+    return showModalBottomSheet<CashBox>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 40,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 12),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade300,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+              const Text(
+                'اختر الصندوق لتسجيل العملية',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFF1A2530),
+                ),
+              ),
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+                child: Text(
+                  transactionTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: Color(0xFF6B7A8C),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: _boxes.length,
+                  itemBuilder: (_, index) {
+                    final b = _boxes[index];
+                    return ListTile(
+                      leading: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0F6E6E).withAlpha(25),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(
+                          Icons.account_balance_wallet_outlined,
+                          color: Color(0xFF0F6E6E),
+                          size: 20,
+                        ),
+                      ),
+                      title: Text(
+                        b.name,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      trailing: Directionality(
+                        textDirection: TextDirection.ltr,
+                        child: Text(
+                          formatSignedAmount(b.balance),
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: b.balance < 0
+                                ? const Color(0xFFD64545)
+                                : const Color(0xFF1B8A5A),
+                          ),
+                        ),
+                      ),
+                      onTap: () => Navigator.pop(sheetContext, b),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _processCommand(String rawText) async {
     final text = _normalizeArabicNumbers(rawText.trim());
     if (text.isEmpty) return;
 
@@ -274,8 +487,21 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     ];
     final isIncome = incomeWords.any((word) => text.contains(word));
 
+    CashBox targetBox;
+    if (_isMasterSelected) {
+      if (_boxes.length == 1) {
+        targetBox = _boxes.first;
+      } else {
+        final chosen = await _chooseTargetBoxSheet(rawText.trim());
+        if (chosen == null || !mounted) return;
+        targetBox = chosen;
+      }
+    } else {
+      targetBox = _currentBox;
+    }
+
     setState(() {
-      _currentBox.items.insert(
+      targetBox.items.insert(
         0,
         TransactionItem(
           id: DateTime.now().microsecondsSinceEpoch.toString(),
@@ -288,10 +514,13 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
       _controller.clear();
     });
     _saveData();
+
+    if (_isMasterSelected) {
+      _showSnack('تم التسجيل في "${targetBox.name}" وتحديث الصندوق الرئيسي');
+    }
   }
 
-  void _deleteTransaction(TransactionItem item) {
-    final box = _currentBox;
+  void _deleteTransaction(CashBox box, TransactionItem item) {
     final removedIndex = box.items.indexOf(item);
     if (removedIndex == -1) return;
 
@@ -300,26 +529,219 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     });
     _saveData();
 
-    ScaffoldMessenger.of(context).clearSnackBars();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        content: const Text('تم حذف العملية'),
-        action: SnackBarAction(
-          label: 'تراجع',
-          onPressed: () {
+    _showSnack(
+      'تم حذف العملية من "${box.name}"',
+      action: SnackBarAction(
+        label: 'تراجع',
+        onPressed: () {
+          setState(() {
+            final insertAt = removedIndex <= box.items.length
+                ? removedIndex
+                : box.items.length;
+            box.items.insert(insertAt, item);
+          });
+          _saveData();
+        },
+      ),
+    );
+  }
+
+  Future<void> _showSaveSnapshotDialog() async {
+    DateTime selectedDate = DateTime.now();
+    final labelController = TextEditingController();
+
+    await showDialog(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          return AlertDialog(
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            title: const Text('حفظ الرصيد للمقارنة'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF4F6F9),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'محصلة الصندوق الرئيسي الحالية',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFF6B7A8C),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Directionality(
+                          textDirection: TextDirection.ltr,
+                          child: Text(
+                            formatSignedAmount(_allBoxesBalance),
+                            style: TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.bold,
+                              color: _allBoxesBalance < 0
+                                  ? const Color(0xFFD64545)
+                                  : const Color(0xFF0F6E6E),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  InkWell(
+                    onTap: () async {
+                      final picked = await showDatePicker(
+                        context: context,
+                        initialDate: selectedDate,
+                        firstDate: DateTime(2020),
+                        lastDate: DateTime(2100),
+                      );
+                      if (picked != null) {
+                        setDialogState(() {
+                          selectedDate = DateTime(
+                            picked.year,
+                            picked.month,
+                            picked.day,
+                            DateTime.now().hour,
+                            DateTime.now().minute,
+                          );
+                        });
+                      }
+                    },
+                    borderRadius: BorderRadius.circular(14),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF4F6F9),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: const Color(0xFF0F6E6E).withAlpha(80),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.calendar_today_rounded,
+                            size: 18,
+                            color: Color(0xFF0F6E6E),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'تاريخ الرصيد (اضغط للتغيير)',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: Color(0xFF6B7A8C),
+                                  ),
+                                ),
+                                Text(
+                                  formatDateOnly(selectedDate),
+                                  style: const TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFF1A2530),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Icon(Icons.edit_calendar_rounded,
+                              size: 18, color: Color(0xFF6B7A8C)),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: labelController,
+                    decoration: InputDecoration(
+                      hintText: 'عنوان اختياري (مثال: جرد نهاية الشهر)',
+                      filled: true,
+                      fillColor: const Color(0xFFF4F6F9),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('إلغاء'),
+              ),
+              FilledButton.icon(
+                onPressed: () {
+                  final boxMap = <String, double>{};
+                  for (final b in _boxes) {
+                    boxMap[b.name] = b.balance;
+                  }
+                  final snapshot = BalanceSnapshot(
+                    id: DateTime.now().microsecondsSinceEpoch.toString(),
+                    date: selectedDate,
+                    label: labelController.text.trim(),
+                    totalBalance: _allBoxesBalance,
+                    totalIncome: _allBoxesIncome,
+                    totalExpense: _allBoxesExpense,
+                    boxBalances: boxMap,
+                  );
+                  setState(() {
+                    _snapshots.add(snapshot);
+                    _snapshots.sort((a, b) => b.date.compareTo(a.date));
+                  });
+                  _saveData();
+                  Navigator.pop(dialogContext);
+                  _showSnack(
+                    'تم حفظ الرصيد بتاريخ ${formatDateOnly(selectedDate)}',
+                    action: SnackBarAction(
+                      label: 'عرض المقارنة',
+                      onPressed: _openComparisonPage,
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.bookmark_added_rounded, size: 18),
+                label: const Text('حفظ الرصيد'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _openComparisonPage() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => BalanceComparisonPage(
+          snapshots: _snapshots,
+          onSaveNewSnapshot: _showSaveSnapshotDialog,
+          onDeleteSnapshot: (snapshot) {
             setState(() {
-              final insertAt = removedIndex <= box.items.length
-                  ? removedIndex
-                  : box.items.length;
-              box.items.insert(insertAt, item);
+              _snapshots.removeWhere((s) => s.id == snapshot.id);
             });
             _saveData();
           },
         ),
       ),
     );
+    if (mounted) setState(() {});
   }
 
   Future<void> _showNoteDialog(TransactionItem item) async {
@@ -596,8 +1018,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
               _controller.text = result.recognizedWords;
             });
             if (result.finalResult && result.recognizedWords.isNotEmpty) {
-              _processCommand(result.recognizedWords);
               setState(() => _isListening = false);
+              _processCommand(result.recognizedWords);
             }
           },
         );
@@ -657,6 +1079,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
   }
 
   Future<void> _showRenameBoxDialog() async {
+    if (_isMasterSelected) return;
     final nameController = TextEditingController(text: _currentBox.name);
     await showDialog(
       context: context,
@@ -699,7 +1122,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
   }
 
   Future<void> _confirmDeleteBox() async {
-    if (_boxes.length <= 1) return;
+    if (_isMasterSelected || _boxes.length <= 1) return;
     await showDialog(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -716,9 +1139,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
             onPressed: () {
               setState(() {
                 _boxes.removeAt(_selectedBoxIndex);
-                if (_selectedBoxIndex >= _boxes.length) {
-                  _selectedBoxIndex = _boxes.length - 1;
-                }
+                _selectedBoxIndex = -1;
                 _selectedFilter = 0;
               });
               _saveData();
@@ -747,8 +1168,18 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
       );
     }
 
-    final box = _currentBox;
-    final filtered = _filteredItems;
+    final displayName =
+        _isMasterSelected ? 'الصندوق الرئيسي (محصلة الكل)' : _currentBox.name;
+    final displayBalance =
+        _isMasterSelected ? _allBoxesBalance : _currentBox.balance;
+    final displayIncome =
+        _isMasterSelected ? _allBoxesIncome : _currentBox.totalIncome;
+    final displayExpense =
+        _isMasterSelected ? _allBoxesExpense : _currentBox.totalExpense;
+    final displayCount =
+        _isMasterSelected ? _allTransactionsCount : _currentBox.items.length;
+    final isNegativeBalance = displayBalance < 0;
+    final filtered = _filteredEntries;
 
     return Scaffold(
       appBar: AppBar(
@@ -790,27 +1221,83 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: 'سجل ومقارنة الأرصدة',
+            onPressed: _openComparisonPage,
+            icon: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                const Icon(Icons.compare_arrows_rounded,
+                    color: Color(0xFF0F6E6E)),
+                if (_snapshots.isNotEmpty)
+                  Positioned(
+                    top: -4,
+                    left: -4,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0F6E6E),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        '${_snapshots.length}',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 9,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
           PopupMenuButton<String>(
             icon: const Icon(Icons.more_vert_rounded, color: Color(0xFF1A2530)),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(14),
             ),
             onSelected: (value) {
+              if (value == 'save_snapshot') _showSaveSnapshotDialog();
+              if (value == 'compare') _openComparisonPage();
               if (value == 'rename') _showRenameBoxDialog();
               if (value == 'delete') _confirmDeleteBox();
             },
             itemBuilder: (context) => [
               const PopupMenuItem(
-                value: 'rename',
+                value: 'save_snapshot',
                 child: Row(
                   children: [
-                    Icon(Icons.edit_outlined, size: 18),
+                    Icon(Icons.bookmark_add_outlined,
+                        size: 18, color: Color(0xFF0F6E6E)),
                     SizedBox(width: 8),
-                    Text('تعديل اسم الصندوق'),
+                    Text('حفظ الرصيد بتاريخ'),
                   ],
                 ),
               ),
-              if (_boxes.length > 1)
+              const PopupMenuItem(
+                value: 'compare',
+                child: Row(
+                  children: [
+                    Icon(Icons.compare_arrows_rounded, size: 18),
+                    SizedBox(width: 8),
+                    Text('مقارنة الأرصدة المحفوظة'),
+                  ],
+                ),
+              ),
+              if (!_isMasterSelected)
+                const PopupMenuItem(
+                  value: 'rename',
+                  child: Row(
+                    children: [
+                      Icon(Icons.edit_outlined, size: 18),
+                      SizedBox(width: 8),
+                      Text('تعديل اسم الصندوق'),
+                    ],
+                  ),
+                ),
+              if (!_isMasterSelected && _boxes.length > 1)
                 PopupMenuItem(
                   value: 'delete',
                   child: Row(
@@ -831,16 +1318,111 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
       ),
       body: Column(
         children: [
-          // شريط الصناديق
+          // شريط الصناديق (أول عنصر هو الصندوق الرئيسي - المحصلة)
           SizedBox(
             height: 60,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-              itemCount: _boxes.length + 1,
+              itemCount: _boxes.length + 2,
               separatorBuilder: (_, __) => const SizedBox(width: 10),
               itemBuilder: (context, index) {
-                if (index == _boxes.length) {
+                // 0: الصندوق الرئيسي (محصلة الكل)
+                if (index == 0) {
+                  final isSelected = _isMasterSelected;
+                  final totalBal = _allBoxesBalance;
+                  return InkWell(
+                    onTap: () {
+                      setState(() {
+                        _selectedBoxIndex = -1;
+                        _selectedFilter = 0;
+                      });
+                      _saveData();
+                    },
+                    borderRadius: BorderRadius.circular(16),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 200),
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      decoration: BoxDecoration(
+                        color: isSelected
+                            ? (totalBal < 0
+                                ? const Color(0xFFA62630)
+                                : const Color(0xFF0B4F54))
+                            : Colors.white,
+                        borderRadius: BorderRadius.circular(16),
+                        border: isSelected
+                            ? null
+                            : Border.all(
+                                color: const Color(0xFF0B4F54).withAlpha(70),
+                              ),
+                        boxShadow: [
+                          if (isSelected)
+                            BoxShadow(
+                              color: (totalBal < 0
+                                      ? const Color(0xFFA62630)
+                                      : const Color(0xFF0B4F54))
+                                  .withAlpha(70),
+                              blurRadius: 8,
+                              offset: const Offset(0, 3),
+                            ),
+                        ],
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.account_balance_rounded,
+                            size: 16,
+                            color: isSelected
+                                ? Colors.white
+                                : const Color(0xFF0B4F54),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'الصندوق الرئيسي',
+                            style: TextStyle(
+                              color: isSelected
+                                  ? Colors.white
+                                  : const Color(0xFF1A2530),
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: isSelected
+                                  ? Colors.white.withAlpha(45)
+                                  : (totalBal < 0
+                                      ? Colors.red.shade50
+                                      : const Color(0xFFE6F4F1)),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Directionality(
+                              textDirection: TextDirection.ltr,
+                              child: Text(
+                                formatSignedAmount(totalBal),
+                                style: TextStyle(
+                                  color: isSelected
+                                      ? Colors.white
+                                      : (totalBal < 0
+                                          ? const Color(0xFFD64545)
+                                          : const Color(0xFF0F6E6E)),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }
+
+                // آخر عنصر: زر صندوق جديد
+                if (index == _boxes.length + 1) {
                   return InkWell(
                     onTap: _showAddBoxDialog,
                     borderRadius: BorderRadius.circular(16),
@@ -872,13 +1454,15 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                   );
                 }
 
-                final current = _boxes[index];
-                final isSelected = index == _selectedBoxIndex;
+                // الصناديق الفرعية
+                final boxIdx = index - 1;
+                final current = _boxes[boxIdx];
+                final isSelected = boxIdx == _selectedBoxIndex;
 
                 return InkWell(
                   onTap: () {
                     setState(() {
-                      _selectedBoxIndex = index;
+                      _selectedBoxIndex = boxIdx;
                       _selectedFilter = 0;
                     });
                     _saveData();
@@ -926,11 +1510,13 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                           child: Directionality(
                             textDirection: TextDirection.ltr,
                             child: Text(
-                              _formatAmount(current.balance),
+                              formatSignedAmount(current.balance),
                               style: TextStyle(
                                 color: isSelected
                                     ? Colors.white
-                                    : const Color(0xFF5A6B7C),
+                                    : (current.balance < 0
+                                        ? const Color(0xFFD64545)
+                                        : const Color(0xFF5A6B7C)),
                                 fontSize: 11,
                                 fontWeight: FontWeight.bold,
                               ),
@@ -948,21 +1534,30 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
           // بطاقة الرصيد الرئيسية
           Container(
             margin: const EdgeInsets.fromLTRB(16, 6, 16, 12),
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.all(18),
             decoration: BoxDecoration(
-              gradient: const LinearGradient(
+              gradient: LinearGradient(
                 begin: Alignment.topRight,
                 end: Alignment.bottomLeft,
-                colors: [
-                  Color(0xFF0B4F54),
-                  Color(0xFF0F6E6E),
-                  Color(0xFF178D82),
-                ],
+                colors: isNegativeBalance
+                    ? const [
+                        Color(0xFF7D1B23),
+                        Color(0xFFA62630),
+                        Color(0xFFC83E46),
+                      ]
+                    : const [
+                        Color(0xFF0B4F54),
+                        Color(0xFF0F6E6E),
+                        Color(0xFF178D82),
+                      ],
               ),
               borderRadius: BorderRadius.circular(24),
               boxShadow: [
                 BoxShadow(
-                  color: const Color(0xFF0F6E6E).withAlpha(75),
+                  color: (isNegativeBalance
+                          ? const Color(0xFFA62630)
+                          : const Color(0xFF0F6E6E))
+                      .withAlpha(75),
                   blurRadius: 16,
                   offset: const Offset(0, 8),
                 ),
@@ -975,28 +1570,42 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Flexible(
-                      child: Text(
-                        box.name,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: Colors.white.withAlpha(220),
-                          fontSize: 14,
-                          fontWeight: FontWeight.w500,
-                        ),
+                      child: Row(
+                        children: [
+                          if (_isMasterSelected) ...[
+                            const Icon(Icons.account_balance_rounded,
+                                color: Colors.white, size: 16),
+                            const SizedBox(width: 6),
+                          ],
+                          Flexible(
+                            child: Text(
+                              displayName,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: Colors.white.withAlpha(235),
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
+                    const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 10, vertical: 4),
                       decoration: BoxDecoration(
-                        color: Colors.white.withAlpha(35),
+                        color: Colors.white.withAlpha(38),
                         borderRadius: BorderRadius.circular(20),
                       ),
                       child: Text(
-                        '${box.items.length} عملية',
+                        _isMasterSelected
+                            ? '${_boxes.length} صندوق • $displayCount عملية'
+                            : '$displayCount عملية',
                         style: const TextStyle(
                           color: Colors.white,
-                          fontSize: 12,
+                          fontSize: 11,
                           fontWeight: FontWeight.w500,
                         ),
                       ),
@@ -1004,12 +1613,36 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                   ],
                 ),
                 const SizedBox(height: 10),
-                Text(
-                  'الرصيد الصافي',
-                  style: TextStyle(
-                    color: Colors.white.withAlpha(185),
-                    fontSize: 12,
-                  ),
+                Row(
+                  children: [
+                    Text(
+                      _isMasterSelected
+                          ? 'المحصلة الصافية لجميع الصناديق'
+                          : 'الرصيد الصافي',
+                      style: TextStyle(
+                        color: Colors.white.withAlpha(195),
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    if (displayBalance != 0)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withAlpha(45),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          isNegativeBalance ? 'سالب' : 'موجب',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
                 const SizedBox(height: 2),
                 FittedBox(
@@ -1018,7 +1651,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                   child: Directionality(
                     textDirection: TextDirection.ltr,
                     child: Text(
-                      _formatAmount(box.balance),
+                      formatSignedAmount(displayBalance),
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 34,
@@ -1028,13 +1661,13 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 14),
                 Row(
                   children: [
                     Expanded(
                       child: _buildCardStat(
                         label: 'الدخل',
-                        value: _formatAmount(box.totalIncome),
+                        value: formatAmount(displayIncome),
                         icon: Icons.arrow_downward_rounded,
                         iconColor: const Color(0xFF69F0AE),
                       ),
@@ -1043,9 +1676,73 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                     Expanded(
                       child: _buildCardStat(
                         label: 'المصاريف',
-                        value: _formatAmount(box.totalExpense),
+                        value: formatAmount(displayExpense),
                         icon: Icons.arrow_upward_rounded,
                         iconColor: const Color(0xFFFF8A80),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        onTap: _showSaveSnapshotDialog,
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withAlpha(35),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(Icons.bookmark_add_outlined,
+                                  color: Colors.white, size: 16),
+                              SizedBox(width: 6),
+                              Text(
+                                'حفظ الرصيد بتاريخ',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: InkWell(
+                        onTap: _openComparisonPage,
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withAlpha(35),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(Icons.compare_arrows_rounded,
+                                  color: Colors.white, size: 16),
+                              const SizedBox(width: 6),
+                              Text(
+                                'مقارنة (${_snapshots.length})',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                   ],
@@ -1059,9 +1756,9 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Row(
               children: [
-                const Text(
-                  'العمليات',
-                  style: TextStyle(
+                Text(
+                  _isMasterSelected ? 'جميع العمليات' : 'العمليات',
+                  style: const TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.bold,
                     color: Color(0xFF1A2530),
@@ -1102,7 +1799,9 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                           const SizedBox(height: 12),
                           Text(
                             _selectedFilter == 0
-                                ? 'لا توجد عمليات في "${box.name}" بعد'
+                                ? (_isMasterSelected
+                                    ? 'لا توجد عمليات في أي صندوق بعد'
+                                    : 'لا توجد عمليات في "${_currentBox.name}" بعد')
                                 : 'لا توجد عمليات مطابقة لهذا التصنيف',
                             style: const TextStyle(
                               fontWeight: FontWeight.bold,
@@ -1129,7 +1828,9 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                     itemCount: filtered.length,
                     separatorBuilder: (_, __) => const SizedBox(height: 10),
                     itemBuilder: (context, index) {
-                      final item = filtered[index];
+                      final entry = filtered[index];
+                      final item = entry.item;
+                      final ownerBox = entry.box;
                       final color = item.isIncome
                           ? const Color(0xFF1B8A5A)
                           : const Color(0xFFD64545);
@@ -1139,9 +1840,9 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                           File(item.receiptPath!).existsSync();
 
                       return Dismissible(
-                        key: ValueKey(item.id),
+                        key: ValueKey('${ownerBox.name}_${item.id}'),
                         direction: DismissDirection.endToStart,
-                        onDismissed: (_) => _deleteTransaction(item),
+                        onDismissed: (_) => _deleteTransaction(ownerBox, item),
                         background: Container(
                           alignment: Alignment.centerLeft,
                           padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -1204,7 +1905,11 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                                           ),
                                         ),
                                         const SizedBox(height: 4),
-                                        Row(
+                                        Wrap(
+                                          spacing: 6,
+                                          runSpacing: 4,
+                                          crossAxisAlignment:
+                                              WrapCrossAlignment.center,
                                           children: [
                                             Container(
                                               padding:
@@ -1225,7 +1930,27 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                                                 ),
                                               ),
                                             ),
-                                            const SizedBox(width: 8),
+                                            if (_isMasterSelected)
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                        horizontal: 6,
+                                                        vertical: 1),
+                                                decoration: BoxDecoration(
+                                                  color: const Color(0xFF0F6E6E)
+                                                      .withAlpha(20),
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                ),
+                                                child: Text(
+                                                  ownerBox.name,
+                                                  style: const TextStyle(
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: Color(0xFF0F6E6E),
+                                                  ),
+                                                ),
+                                              ),
                                             Text(
                                               _formatDateTime(item.date),
                                               style: const TextStyle(
@@ -1242,7 +1967,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                                   Directionality(
                                     textDirection: TextDirection.ltr,
                                     child: Text(
-                                      '${item.isIncome ? '+' : '-'}${_formatAmount(item.amount)}',
+                                      '${item.isIncome ? '+' : '-'}${formatAmount(item.amount)}',
                                       style: TextStyle(
                                         fontWeight: FontWeight.bold,
                                         fontSize: 15,
@@ -1257,7 +1982,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                                       size: 20,
                                       color: Color(0xFF9AA7B5),
                                     ),
-                                    onPressed: () => _deleteTransaction(item),
+                                    onPressed: () =>
+                                        _deleteTransaction(ownerBox, item),
                                   ),
                                 ],
                               ),
@@ -1334,7 +2060,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                                   height: 1, color: Color(0xFFF0F2F5)),
                               const SizedBox(height: 8),
 
-                              // أزرار الملاحظة وتصوير الإيصال بجانب كل دفعة
+                              // أزرار الملاحظة وتصوير الإيصال
                               Row(
                                 children: [
                                   Expanded(
@@ -1421,7 +2147,9 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                       textInputAction: TextInputAction.send,
                       onSubmitted: _processCommand,
                       decoration: InputDecoration(
-                        hintText: 'سجّل في ${box.name}...',
+                        hintText: _isMasterSelected
+                            ? 'سجّل عملية (ستختار الصندوق)...'
+                            : 'سجّل في ${_currentBox.name}...',
                         hintStyle: const TextStyle(
                           color: Color(0xFF8A98A8),
                           fontSize: 14,
@@ -1601,6 +2329,634 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
             color: isSelected ? Colors.white : const Color(0xFF5A6B7C),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class BalanceComparisonPage extends StatefulWidget {
+  final List<BalanceSnapshot> snapshots;
+  final Future<void> Function() onSaveNewSnapshot;
+  final void Function(BalanceSnapshot snapshot) onDeleteSnapshot;
+
+  const BalanceComparisonPage({
+    super.key,
+    required this.snapshots,
+    required this.onSaveNewSnapshot,
+    required this.onDeleteSnapshot,
+  });
+
+  @override
+  State<BalanceComparisonPage> createState() => _BalanceComparisonPageState();
+}
+
+class _BalanceComparisonPageState extends State<BalanceComparisonPage> {
+  String? _olderId;
+  String? _newerId;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncSelections();
+  }
+
+  void _syncSelections() {
+    final list = widget.snapshots;
+    if (list.length >= 2) {
+      if (_newerId == null || !list.any((s) => s.id == _newerId)) {
+        _newerId = list.first.id;
+      }
+      if (_olderId == null || !list.any((s) => s.id == _olderId)) {
+        _olderId = list[1].id;
+      }
+    } else {
+      _olderId = null;
+      _newerId = null;
+    }
+  }
+
+  String _snapshotTitle(BalanceSnapshot s) {
+    final dateStr = formatDateOnly(s.date);
+    return s.label.isEmpty ? dateStr : '$dateStr (${s.label})';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _syncSelections();
+    final list = widget.snapshots;
+    BalanceSnapshot? olderSnap;
+    BalanceSnapshot? newerSnap;
+    if (_olderId != null && _newerId != null && list.length >= 2) {
+      olderSnap = list.firstWhere((s) => s.id == _olderId);
+      newerSnap = list.firstWhere((s) => s.id == _newerId);
+    }
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'سجل ومقارنة الأرصدة',
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            color: Color(0xFF1A2530),
+          ),
+        ),
+        actions: [
+          TextButton.icon(
+            onPressed: () async {
+              await widget.onSaveNewSnapshot();
+              if (mounted) {
+                setState(() {
+                  _syncSelections();
+                });
+              }
+            },
+            icon: const Icon(Icons.bookmark_add_rounded, size: 18),
+            label: const Text('حفظ الآن'),
+          ),
+        ],
+      ),
+      body: list.isEmpty
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(32),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0F6E6E).withAlpha(20),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.compare_arrows_rounded,
+                        size: 44,
+                        color: Color(0xFF0F6E6E),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'لا توجد أرصدة محفوظة بعد',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF1A2530),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'احفظ رصيد الصندوق الرئيسي في تواريخ مختلفة لتتمكن من مقارنة الزيادة والنقصان بسهولة.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 13, color: Color(0xFF6B7A8C)),
+                    ),
+                    const SizedBox(height: 16),
+                    FilledButton.icon(
+                      onPressed: () async {
+                        await widget.onSaveNewSnapshot();
+                        if (mounted) setState(() => _syncSelections());
+                      },
+                      icon: const Icon(Icons.bookmark_add_rounded),
+                      label: const Text('حفظ أول رصيد الآن'),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                if (olderSnap != null && newerSnap != null)
+                  _buildComparisonCard(list, olderSnap, newerSnap)
+                else
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    margin: const EdgeInsets.only(bottom: 16),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFE6F4F1),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: const Row(
+                      children: [
+                        Icon(Icons.info_outline_rounded,
+                            color: Color(0xFF0F6E6E)),
+                        SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'احفظ رصيداً بتاريخ آخر لتظهر لك لوحة المقارنة المباشرة بين تاريخين.',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: Color(0xFF0B4F54),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                const Text(
+                  'الأرصدة المحفوظة حسب التاريخ',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFF1A2530),
+                  ),
+                ),
+                const SizedBox(height: 10),
+
+                ...List.generate(list.length, (index) {
+                  final snap = list[index];
+                  final prevSnap =
+                      index + 1 < list.length ? list[index + 1] : null;
+                  final diffFromPrev = prevSnap != null
+                      ? snap.totalBalance - prevSnap.totalBalance
+                      : null;
+
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(18),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withAlpha(10),
+                          blurRadius: 8,
+                          offset: const Offset(0, 2),
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(9),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF0F6E6E).withAlpha(22),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: const Icon(
+                                Icons.calendar_month_rounded,
+                                color: Color(0xFF0F6E6E),
+                                size: 20,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    formatDateOnly(snap.date),
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 14,
+                                      color: Color(0xFF1A2530),
+                                    ),
+                                  ),
+                                  if (snap.label.isNotEmpty)
+                                    Text(
+                                      snap.label,
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: Color(0xFF6B7A8C),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Directionality(
+                                  textDirection: TextDirection.ltr,
+                                  child: Text(
+                                    formatSignedAmount(snap.totalBalance),
+                                    style: TextStyle(
+                                      fontSize: 17,
+                                      fontWeight: FontWeight.bold,
+                                      color: snap.totalBalance < 0
+                                          ? const Color(0xFFD64545)
+                                          : const Color(0xFF1B8A5A),
+                                    ),
+                                  ),
+                                ),
+                                if (diffFromPrev != null)
+                                  Directionality(
+                                    textDirection: TextDirection.ltr,
+                                    child: Text(
+                                      'عن السابق: ${formatSignedAmount(diffFromPrev)}',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: diffFromPrev >= 0
+                                            ? const Color(0xFF1B8A5A)
+                                            : const Color(0xFFD64545),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(
+                                Icons.delete_outline_rounded,
+                                size: 20,
+                                color: Color(0xFF9AA7B5),
+                              ),
+                              onPressed: () {
+                                widget.onDeleteSnapshot(snap);
+                                setState(() {
+                                  _syncSelections();
+                                });
+                              },
+                            ),
+                          ],
+                        ),
+                        if (snap.boxBalances.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          const Divider(height: 1, color: Color(0xFFF0F2F5)),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: snap.boxBalances.entries.map((entry) {
+                              return Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 9, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF4F6F9),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      '${entry.key}: ',
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        color: Color(0xFF5A6B7C),
+                                      ),
+                                    ),
+                                    Directionality(
+                                      textDirection: TextDirection.ltr,
+                                      child: Text(
+                                        formatSignedAmount(entry.value),
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                          color: entry.value < 0
+                                              ? const Color(0xFFD64545)
+                                              : const Color(0xFF1A2530),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ],
+                      ],
+                    ),
+                  );
+                }),
+              ],
+            ),
+    );
+  }
+
+  Widget _buildComparisonCard(
+    List<BalanceSnapshot> list,
+    BalanceSnapshot older,
+    BalanceSnapshot newer,
+  ) {
+    final diff = newer.totalBalance - older.totalBalance;
+    final isUp = diff >= 0;
+    final allBoxNames = <String>{
+      ...older.boxBalances.keys,
+      ...newer.boxBalances.keys,
+    }.toList();
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 20),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withAlpha(12),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.compare_arrows_rounded, color: Color(0xFF0F6E6E)),
+              SizedBox(width: 8),
+              Text(
+                'مقارنة مباشرة بين تاريخين',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFF1A2530),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _buildDateDropdown(
+                  label: 'التاريخ الأول',
+                  value: older.id,
+                  list: list,
+                  onChanged: (val) => setState(() => _olderId = val),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _buildDateDropdown(
+                  label: 'التاريخ الثاني',
+                  value: newer.id,
+                  list: list,
+                  onChanged: (val) => setState(() => _newerId = val),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: isUp
+                  ? const Color(0xFF1B8A5A).withAlpha(20)
+                  : const Color(0xFFD64545).withAlpha(20),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isUp ? 'الفرق (زيادة في الرصيد)' : 'الفرق (نقص في الرصيد)',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: isUp
+                            ? const Color(0xFF1B8A5A)
+                            : const Color(0xFFD64545),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Directionality(
+                      textDirection: TextDirection.ltr,
+                      child: Text(
+                        formatSignedAmount(diff),
+                        style: TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.bold,
+                          color: isUp
+                              ? const Color(0xFF1B8A5A)
+                              : const Color(0xFFD64545),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                Icon(
+                  isUp
+                      ? Icons.trending_up_rounded
+                      : Icons.trending_down_rounded,
+                  size: 34,
+                  color: isUp
+                      ? const Color(0xFF1B8A5A)
+                      : const Color(0xFFD64545),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _buildCompareMiniStat(
+                  'رصيد التاريخ الأول',
+                  older.totalBalance,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _buildCompareMiniStat(
+                  'رصيد التاريخ الثاني',
+                  newer.totalBalance,
+                ),
+              ),
+            ],
+          ),
+          if (allBoxNames.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            const Divider(height: 1, color: Color(0xFFF0F2F5)),
+            const SizedBox(height: 10),
+            const Text(
+              'تفصيل الفرق حسب الصناديق:',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                color: Color(0xFF5A6B7C),
+              ),
+            ),
+            const SizedBox(height: 6),
+            ...allBoxNames.map((boxName) {
+              final v1 = older.boxBalances[boxName] ?? 0.0;
+              final v2 = newer.boxBalances[boxName] ?? 0.0;
+              final boxDiff = v2 - v1;
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        boxName,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF1A2530),
+                        ),
+                      ),
+                    ),
+                    Directionality(
+                      textDirection: TextDirection.ltr,
+                      child: Text(
+                        '${formatSignedAmount(v1)} → ${formatSignedAmount(v2)}',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: Color(0xFF6B7A8C),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: boxDiff >= 0
+                            ? const Color(0xFF1B8A5A).withAlpha(22)
+                            : const Color(0xFFD64545).withAlpha(22),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Directionality(
+                        textDirection: TextDirection.ltr,
+                        child: Text(
+                          formatSignedAmount(boxDiff),
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: boxDiff >= 0
+                                ? const Color(0xFF1B8A5A)
+                                : const Color(0xFFD64545),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDateDropdown({
+    required String label,
+    required String value,
+    required List<BalanceSnapshot> list,
+    required ValueChanged<String?> onChanged,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(fontSize: 11, color: Color(0xFF6B7A8C)),
+        ),
+        const SizedBox(height: 4),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF4F6F9),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<String>(
+              value: value,
+              isExpanded: true,
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF1A2530),
+              ),
+              items: list
+                  .map(
+                    (s) => DropdownMenuItem<String>(
+                      value: s.id,
+                      child: Text(
+                        _snapshotTitle(s),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  )
+                  .toList(),
+              onChanged: onChanged,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCompareMiniStat(String label, double value) {
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF4F6F9),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: const TextStyle(fontSize: 11, color: Color(0xFF6B7A8C)),
+          ),
+          const SizedBox(height: 4),
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Text(
+              formatSignedAmount(value),
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.bold,
+                color: value < 0
+                    ? const Color(0xFFD64545)
+                    : const Color(0xFF1A2530),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
