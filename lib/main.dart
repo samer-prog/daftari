@@ -1,14 +1,14 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
-import 'package:file_selector/file_selector.dart' show openFile;
+import 'package:file_selector/file_selector.dart' as fs;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:printing/printing.dart';
-import 'package:share_plus/share_plus.dart' show Share;
+import 'package:share_plus/share_plus.dart' as sp;
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 void main() => runApp(const DaftariApp());
@@ -343,6 +343,9 @@ String buildStatementHtml({
     }
   }
 
+  final modeLabel =
+      forceConv ? currencyLabel(sumCurr) : 'الأصلية (الملخص بـ $sumCurr)';
+
   return '''<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"/>
 <style>
 @page { size: A4; margin: 12mm; }
@@ -365,7 +368,7 @@ tr:nth-child(even) td { background: #F8FAFC; }
   <div>
     <div style="font-size:19px;font-weight:bold;">دفتري — كشف حساب مالي</div>
     <div style="margin-top:4px;">${esc(title)}</div>
-    <div style="font-size:11px;opacity:0.9;margin-top:3px;">عملة الكشف: ${forceConv ? currencyLabel(sumCurr) : 'الأصلية (الملخص بـ $sumCurr)'}</div>
+    <div style="font-size:11px;opacity:0.9;margin-top:3px;">عملة الكشف: $modeLabel</div>
   </div>
   <div style="text-align:left;font-size:11px;">
     <div>التاريخ: <span dir="ltr">${fmtDateTime(DateTime.now())}</span></div>
@@ -401,12 +404,15 @@ String buildComparisonHtml({
         : null;
     final diff = prev != null ? val - prev : null;
     final col = val < 0 ? '#C53030' : '#1B8A5A';
+    final diffCell = diff == null
+        ? '—'
+        : '<span dir="ltr" style="font-weight:bold;color:${diff >= 0 ? '#1B8A5A' : '#C53030'};">${fmtSigned(diff, curr)}</span>';
     rows.writeln('<tr><td>${i + 1}</td>'
         '<td><span dir="ltr">${fmtDate(s.date)}</span></td>'
         '<td>${s.label.isEmpty ? '—' : esc(s.label)}</td>'
         '<td><span dir="ltr">1 USD = ${fmtNum(s.usdToSypRate)} SYP</span></td>'
         '<td style="color:$col;font-weight:bold;"><span dir="ltr">${fmtSigned(val, curr)}</span></td>'
-        '<td>${diff == null ? '—' : '<span dir="ltr" style="font-weight:bold;color:${diff >= 0 ? '#1B8A5A' : '#C53030'};">${fmtSigned(diff, curr)}</span>'}</td></tr>');
+        '<td>$diffCell</td></tr>');
   }
   return '''<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"/>
 <style>
@@ -454,7 +460,6 @@ class _AccountingHomePageState extends State<AccountingHomePage>
   bool _isListening = false;
   bool _isLoading = true;
 
-  // إعدادات الحماية والنسخ الاحتياطي
   String? _pinCode;
   String? _recoveryWord;
   bool _useBiometrics = true;
@@ -737,13 +742,7 @@ class _AccountingHomePageState extends State<AccountingHomePage>
   }
 
   Future<void> _showForgotPinDialog() async {
-    if ((_recoveryWord ?? '').trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-            content: Text('لم يتم تعيين كلمة استرداد عند إعداد القفل')),
-      );
-      return;
-    }
+    if ((_recoveryWord ?? '').trim().isEmpty) return;
     final ctrl = TextEditingController();
     await showDialog(
       context: context,
@@ -919,8 +918,8 @@ class _AccountingHomePageState extends State<AccountingHomePage>
       await _saveSecurity();
 
       _suspendAutoLock = true;
-      await Share.shareXFiles(
-        [XFile(out.path)],
+      await sp.Share.shareXFiles(
+        [sp.XFile(out.path)],
         subject: 'نسخة احتياطية شاملة - دفتري',
         text: 'نسخة احتياطية شاملة لتطبيق دفتري بتاريخ ${fmtDateTime(n)}',
       );
@@ -970,7 +969,7 @@ class _AccountingHomePageState extends State<AccountingHomePage>
   Future<void> _importExternalBackup() async {
     try {
       _suspendAutoLock = true;
-      final XFile? picked = await openFile();
+      final fs.XFile? picked = await fs.openFile();
       _suspendAutoLock = false;
       if (picked == null || !mounted) return;
 
@@ -1161,7 +1160,7 @@ class _AccountingHomePageState extends State<AccountingHomePage>
                 children: [
                   const Row(
                     children: [
-                      Icon(Icons.shield_rounded, color: Color(0xFF0F6E6E)),
+                      Icon(Icons.security, color: Color(0xFF0F6E6E)),
                       SizedBox(width: 8),
                       Text(
                         'مركز الحماية والنسخ الاحتياطي',
@@ -1179,12 +1178,6 @@ class _AccountingHomePageState extends State<AccountingHomePage>
                     ),
                   ],
                   const SizedBox(height: 14),
-                  const Text('النسخ الاحتياطي والاستعادة',
-                      style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          color: Color(0xFF6B7A8C))),
-                  const SizedBox(height: 8),
                   Card(
                     elevation: 0,
                     color: const Color(0xFFF4F6F9),
@@ -1193,7 +1186,7 @@ class _AccountingHomePageState extends State<AccountingHomePage>
                     child: Column(
                       children: [
                         ListTile(
-                          leading: const Icon(Icons.cloud_upload_rounded,
+                          leading: const Icon(Icons.cloud_upload,
                               color: Color(0xFF0F6E6E)),
                           title: const Text('تصدير ومشاركة نسخة احتياطية شاملة',
                               style: TextStyle(
@@ -1208,7 +1201,7 @@ class _AccountingHomePageState extends State<AccountingHomePage>
                         ),
                         const Divider(height: 1),
                         ListTile(
-                          leading: const Icon(Icons.folder_open_rounded,
+                          leading: const Icon(Icons.folder_open,
                               color: Color(0xFF2B6CB0)),
                           title: const Text('استعادة نسخة احتياطية من ملف',
                               style: TextStyle(
@@ -1223,8 +1216,8 @@ class _AccountingHomePageState extends State<AccountingHomePage>
                         ),
                         const Divider(height: 1),
                         ListTile(
-                          leading: const Icon(Icons.save_rounded,
-                              color: Color(0xFF1B8A5A)),
+                          leading:
+                              const Icon(Icons.save, color: Color(0xFF1B8A5A)),
                           title: const Text('حفظ نقطة استعادة محلية فورية',
                               style: TextStyle(
                                   fontWeight: FontWeight.bold, fontSize: 13.5)),
@@ -1250,13 +1243,7 @@ class _AccountingHomePageState extends State<AccountingHomePage>
                       ],
                     ),
                   ),
-                  const SizedBox(height: 14),
-                  const Text('حماية وقفل التطبيق',
-                      style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          color: Color(0xFF6B7A8C))),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 12),
                   Card(
                     elevation: 0,
                     color: const Color(0xFFF4F6F9),
@@ -1266,9 +1253,7 @@ class _AccountingHomePageState extends State<AccountingHomePage>
                       children: [
                         ListTile(
                           leading: Icon(
-                            _pinCode != null
-                                ? Icons.lock_rounded
-                                : Icons.lock_open_rounded,
+                            _pinCode != null ? Icons.lock : Icons.lock_open,
                             color: _pinCode != null
                                 ? const Color(0xFF1B8A5A)
                                 : Colors.orange.shade800,
@@ -1283,7 +1268,7 @@ class _AccountingHomePageState extends State<AccountingHomePage>
                           subtitle: Text(
                             _pinCode != null
                                 ? 'اضغط لتغيير الرمز أو إيقاف القفل'
-                                : 'حماية حساباتك من التطفل عند فتح التطبيق',
+                                : 'حماية حساباتك عند فتح التطبيق',
                             style: const TextStyle(fontSize: 11.5),
                           ),
                           onTap: () {
@@ -1294,7 +1279,7 @@ class _AccountingHomePageState extends State<AccountingHomePage>
                         if (_pinCode != null) ...[
                           const Divider(height: 1),
                           ListTile(
-                            leading: const Icon(Icons.phonelink_lock_rounded,
+                            leading: const Icon(Icons.lock,
                                 color: Color(0xFFD64545)),
                             title: const Text('قفل التطبيق الآن فوراً',
                                 style: TextStyle(
@@ -2615,7 +2600,7 @@ class _AccountingHomePageState extends State<AccountingHomePage>
                     color: const Color(0xFF0F6E6E).withAlpha(25),
                     shape: BoxShape.circle,
                   ),
-                  child: const Icon(Icons.lock_rounded,
+                  child: const Icon(Icons.lock,
                       size: 42, color: Color(0xFF0F6E6E)),
                 ),
                 const SizedBox(height: 14),
@@ -2682,7 +2667,7 @@ class _AccountingHomePageState extends State<AccountingHomePage>
                         children: [
                           keyBtn(
                             '',
-                            icon: Icons.fingerprint_rounded,
+                            icon: Icons.fingerprint,
                             onTap: _tryBiometricUnlock,
                           ),
                           const SizedBox(width: 22),
@@ -2690,7 +2675,7 @@ class _AccountingHomePageState extends State<AccountingHomePage>
                           const SizedBox(width: 22),
                           keyBtn(
                             '',
-                            icon: Icons.backspace_outlined,
+                            icon: Icons.backspace,
                             onTap: () {
                               if (_enteredPin.isNotEmpty) {
                                 setState(() => _enteredPin = _enteredPin
@@ -2707,7 +2692,7 @@ class _AccountingHomePageState extends State<AccountingHomePage>
                 if (_useBiometrics && _biometricAvailable)
                   TextButton.icon(
                     onPressed: _tryBiometricUnlock,
-                    icon: const Icon(Icons.fingerprint_rounded),
+                    icon: const Icon(Icons.fingerprint),
                     label: const Text('فتح بالبصمة'),
                   ),
                 if ((_recoveryWord ?? '').trim().isNotEmpty)
@@ -2771,13 +2756,12 @@ class _AccountingHomePageState extends State<AccountingHomePage>
                 _enteredPin = '';
                 _pinError = '';
               }),
-              icon: const Icon(Icons.lock_outline_rounded,
-                  color: Color(0xFF1A2530)),
+              icon: const Icon(Icons.lock, color: Color(0xFF1A2530)),
             ),
           IconButton(
             tooltip: 'الحماية والنسخ الاحتياطي',
             onPressed: _showSecurityAndBackupCenter,
-            icon: const Icon(Icons.shield_outlined, color: Color(0xFF0F6E6E)),
+            icon: const Icon(Icons.security, color: Color(0xFF0F6E6E)),
           ),
           IconButton(
             tooltip: 'كشف حساب PDF',
@@ -2827,7 +2811,6 @@ class _AccountingHomePageState extends State<AccountingHomePage>
       ),
       body: Column(
         children: [
-          // شريط الحسابات
           SizedBox(
             height: 56,
             child: ListView.separated(
@@ -2874,8 +2857,6 @@ class _AccountingHomePageState extends State<AccountingHomePage>
               },
             ),
           ),
-
-          // البطاقة الرئيسية
           Container(
             margin: const EdgeInsets.fromLTRB(16, 4, 16, 10),
             padding: const EdgeInsets.all(16),
@@ -3029,8 +3010,6 @@ class _AccountingHomePageState extends State<AccountingHomePage>
               ],
             ),
           ),
-
-          // فلاتر العمليات
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -3054,8 +3033,6 @@ class _AccountingHomePageState extends State<AccountingHomePage>
             ),
           ),
           const SizedBox(height: 6),
-
-          // قائمة العمليات
           Expanded(
             child: entries.isEmpty
                 ? const Center(child: Text('لا توجد عمليات مسجلة بعد'))
@@ -3168,8 +3145,6 @@ class _AccountingHomePageState extends State<AccountingHomePage>
                     },
                   ),
           ),
-
-          // شريط الإدخال
           Container(
             color: Colors.white,
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
@@ -3219,3 +3194,4 @@ class _AccountingHomePageState extends State<AccountingHomePage>
     );
   }
 }
+// نهاية ملف main.dart
