@@ -18,12 +18,31 @@ jobs:
         with:
           channel: 'stable'
           cache: true
+      - name: Generate Android files and add Mic permissions
+        run: |
+          flutter create --platforms=android .
+          python3 - << 'EOF'
+          path = "android/app/src/main/AndroidManifest.xml"
+          with open(path, "r", encoding="utf-8") as f:
+              c = f.read()
+          perms = '    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <uses-permission android:name="android.permission.INTERNET"/>\n'
+          if "RECORD_AUDIO" not in c:
+              c = c.replace("<application", perms + "    <application", 1)
+          intent = '        <intent>\n            <action android:name="android.speech.RecognitionService" />\n        </intent>\n'
+          if "RecognitionService" not in c:
+              if "<queries>" in c:
+                  c = c.replace("<queries>", "<queries>\n" + intent, 1)
+              else:
+                  c = c.replace("</manifest>", "    <queries>\n" + intent + "    </queries>\n</manifest>", 1)
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(c)
+          EOF
       - name: Build APK
         run: |
-          flutter create --org com.daftari --project-name daftari_app --platforms android .
           flutter pub get
           flutter build apk --release
-      - uses: actions/upload-artifact@v4
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
         with:
           name: Daftari-APK
           path: build/app/outputs/flutter-apk/app-release.apk
