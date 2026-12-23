@@ -99,12 +99,17 @@ class TransactionItem {
 
 class CashBox {
   String name;
+  String currency;
+  double rateToBase; // قيمة وحدة واحدة من عملة الصندوق بالعملة الأساسية
   final List<TransactionItem> items;
 
-  CashBox({required this.name, List<TransactionItem>? items})
-      : items = items ?? [];
+  CashBox({
+    required this.name,
+    this.currency = 'USD',
+    this.rateToBase = 1.0,
+    List<TransactionItem>? items,
+  }) : items = items ?? [];
 
-  // الدخل والمصاريف الحقيقية فقط (بدون تضخيم بالتحويلات الداخلية)
   double get totalIncome => items
       .where((e) => e.isIncome && !e.isTransfer)
       .fold(0.0, (sum, e) => sum + e.amount);
@@ -113,21 +118,29 @@ class CashBox {
       .where((e) => !e.isIncome && !e.isTransfer)
       .fold(0.0, (sum, e) => sum + e.amount);
 
-  // الرصيد الصافي يشمل العمليات الحقيقية والتحويلات الواردة والصادرة
   double get balance => items.fold(
         0.0,
         (sum, e) => sum + (e.isIncome ? e.amount : -e.amount),
       );
 
+  double get baseIncome => totalIncome * rateToBase;
+  double get baseExpense => totalExpense * rateToBase;
+  double get baseBalance => balance * rateToBase;
+
   Map<String, dynamic> toJson() => {
         'name': name,
+        'currency': currency,
+        'rateToBase': rateToBase,
         'items': items.map((e) => e.toJson()).toList(),
       };
 
   factory CashBox.fromJson(Map<String, dynamic> json) {
     final rawItems = (json['items'] as List?) ?? [];
+    final rate = (json['rateToBase'] as num?)?.toDouble() ?? 1.0;
     return CashBox(
       name: (json['name'] ?? 'صندوق').toString(),
+      currency: (json['currency'] ?? 'USD').toString(),
+      rateToBase: rate > 0 ? rate : 1.0,
       items: rawItems
           .whereType()
           .map((e) => TransactionItem.fromJson(Map<String, dynamic>.from(e)))
@@ -140,6 +153,7 @@ class BalanceSnapshot {
   final String id;
   final DateTime date;
   final String label;
+  final String baseCurrency;
   final double totalBalance;
   final double totalIncome;
   final double totalExpense;
@@ -149,6 +163,7 @@ class BalanceSnapshot {
     required this.id,
     required this.date,
     required this.label,
+    this.baseCurrency = 'USD',
     required this.totalBalance,
     required this.totalIncome,
     required this.totalExpense,
@@ -159,6 +174,7 @@ class BalanceSnapshot {
         'id': id,
         'date': date.toIso8601String(),
         'label': label,
+        'baseCurrency': baseCurrency,
         'totalBalance': totalBalance,
         'totalIncome': totalIncome,
         'totalExpense': totalExpense,
@@ -176,6 +192,7 @@ class BalanceSnapshot {
           .toString(),
       date: DateTime.tryParse((json['date'] ?? '').toString()) ?? DateTime.now(),
       label: (json['label'] ?? '').toString(),
+      baseCurrency: (json['baseCurrency'] ?? 'USD').toString(),
       totalBalance: (json['totalBalance'] as num?)?.toDouble() ?? 0.0,
       totalIncome: (json['totalIncome'] as num?)?.toDouble() ?? 0.0,
       totalExpense: (json['totalExpense'] as num?)?.toDouble() ?? 0.0,
@@ -206,6 +223,16 @@ class _MatchedBoxPos {
   _MatchedBoxPos({required this.position, required this.boxIndex});
 }
 
+const List<String> kCommonCurrencies = [
+  'USD',
+  'EUR',
+  'SAR',
+  'AED',
+  'TRY',
+  'SYP',
+  'GBP',
+];
+
 String formatAmount(double value) {
   final isNegative = value < 0;
   final absVal = value.abs();
@@ -220,9 +247,10 @@ String formatAmount(double value) {
   return isNegative ? '-$formatted' : formatted;
 }
 
-String formatSignedAmount(double value) {
-  if (value > 0) return '+${formatAmount(value)}';
-  return formatAmount(value);
+String formatSignedAmount(double value, {String? currency}) {
+  final prefix = value > 0 ? '+' : '';
+  final numStr = '$prefix${formatAmount(value)}';
+  return currency == null || currency.isEmpty ? numStr : '$numStr $currency';
 }
 
 String formatDateOnly(DateTime dt) {
@@ -243,12 +271,12 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
   final stt.SpeechToText _speech = stt.SpeechToText();
   final ImagePicker _picker = ImagePicker();
 
+  String _baseCurrency = 'USD';
   final List<CashBox> _boxes = [
-    CashBox(name: 'الصندوق العام'),
+    CashBox(name: 'الصندوق العام', currency: 'USD', rateToBase: 1.0),
   ];
   final List<BalanceSnapshot> _snapshots = [];
 
-  // -1 يعني الصندوق الرئيسي (محصلة كل الصناديق)
   int _selectedBoxIndex = -1;
   int _selectedFilter = 0; // 0: الكل، 1: الدخل، 2: المصاريف، 3: التحويلات
   bool _isListening = false;
@@ -258,13 +286,13 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
   CashBox get _currentBox => _boxes[_selectedBoxIndex];
 
   double get _allBoxesIncome =>
-      _boxes.fold(0.0, (sum, box) => sum + box.totalIncome);
+      _boxes.fold(0.0, (sum, box) => sum + box.baseIncome);
 
   double get _allBoxesExpense =>
-      _boxes.fold(0.0, (sum, box) => sum + box.totalExpense);
+      _boxes.fold(0.0, (sum, box) => sum + box.baseExpense);
 
   double get _allBoxesBalance =>
-      _boxes.fold(0.0, (sum, box) => sum + box.balance);
+      _boxes.fold(0.0, (sum, box) => sum + box.baseBalance);
 
   Set<String> get _outgoingTransferIds {
     final ids = <String>{};
@@ -349,6 +377,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
         final decoded = jsonDecode(content);
         if (decoded is Map<String, dynamic>) {
           final dataVersion = (decoded['dataVersion'] as num?)?.toInt() ?? 1;
+          final savedBase = (decoded['baseCurrency'] ?? 'USD').toString();
           final rawBoxes = (decoded['boxes'] as List?) ?? [];
           final loadedBoxes = rawBoxes
               .whereType()
@@ -374,6 +403,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
 
           if (mounted) {
             setState(() {
+              _baseCurrency = savedBase.isEmpty ? 'USD' : savedBase;
               if (loadedBoxes.isNotEmpty) {
                 _boxes
                   ..clear()
@@ -390,7 +420,6 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
         }
       }
     } catch (_) {
-      // الاحتفاظ بالإعدادات الافتراضية
     } finally {
       if (mounted) {
         setState(() => _isLoading = false);
@@ -402,15 +431,14 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     try {
       final file = await _getDataFile();
       final payload = {
-        'dataVersion': 3,
+        'dataVersion': 4,
+        'baseCurrency': _baseCurrency,
         'selectedBoxIndex': _selectedBoxIndex,
         'boxes': _boxes.map((b) => b.toJson()).toList(),
         'snapshots': _snapshots.map((s) => s.toJson()).toList(),
       };
       await file.writeAsString(jsonEncode(payload));
-    } catch (_) {
-      // تجاهل أخطاء الكتابة المؤقتة
-    }
+    } catch (_) {}
   }
 
   String _formatDateTime(DateTime dt) {
@@ -454,6 +482,159 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     );
   }
 
+  Future<void> _showCurrencySettingsDialog() async {
+    final baseController = TextEditingController(text: _baseCurrency);
+    final boxCurrencyController = TextEditingController(
+      text: _isMasterSelected ? _baseCurrency : _currentBox.currency,
+    );
+    final boxRateController = TextEditingController(
+      text: _isMasterSelected ? '1' : _currentBox.rateToBase.toString(),
+    );
+
+    await showDialog(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          return AlertDialog(
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            title: const Row(
+              children: [
+                Icon(Icons.currency_exchange_rounded, color: Color(0xFF0F6E6E)),
+                SizedBox(width: 8),
+                Text('إعدادات العملات والصرف'),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'العملة الأساسية (لتوحيد الصندوق الرئيسي)',
+                    style: TextStyle(fontSize: 12, color: Color(0xFF6B7A8C)),
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: baseController,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: InputDecoration(
+                      hintText: 'مثال: USD أو SAR أو SYP',
+                      filled: true,
+                      fillColor: const Color(0xFFF4F6F9),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: kCommonCurrencies.map((c) {
+                      return ChoiceChip(
+                        label: Text(c, style: const TextStyle(fontSize: 11)),
+                        selected: baseController.text.trim().toUpperCase() == c,
+                        onSelected: (_) {
+                          setDialogState(() {
+                            baseController.text = c;
+                            if (_isMasterSelected) {
+                              boxCurrencyController.text = c;
+                            }
+                          });
+                        },
+                      );
+                    }).toList(),
+                  ),
+                  if (!_isMasterSelected) ...[
+                    const SizedBox(height: 14),
+                    const Divider(),
+                    const SizedBox(height: 8),
+                    Text(
+                      'عملة "${_currentBox.name}"',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF1A2530),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: boxCurrencyController,
+                      textCapitalization: TextCapitalization.characters,
+                      decoration: InputDecoration(
+                        labelText: 'رمز العملة',
+                        filled: true,
+                        fillColor: const Color(0xFFF4F6F9),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: boxRateController,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      decoration: InputDecoration(
+                        labelText: 'سعر الصرف مقابل العملة الأساسية',
+                        helperText: 'كم تساوي 1 وحدة من عملة الصندوق بالأساسية؟',
+                        filled: true,
+                        fillColor: const Color(0xFFF4F6F9),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('إلغاء'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  final newBase = baseController.text.trim().toUpperCase();
+                  if (newBase.isEmpty) return;
+
+                  setState(() {
+                    _baseCurrency = newBase;
+                    if (!_isMasterSelected) {
+                      final newCurr =
+                          boxCurrencyController.text.trim().toUpperCase();
+                      if (newCurr.isNotEmpty) {
+                        _currentBox.currency = newCurr;
+                      }
+                      final parsedRate = double.tryParse(
+                        _normalizeArabicNumbers(boxRateController.text.trim()),
+                      );
+                      if (parsedRate != null && parsedRate > 0) {
+                        _currentBox.rateToBase = parsedRate;
+                      }
+                      if (_currentBox.currency == _baseCurrency) {
+                        _currentBox.rateToBase = 1.0;
+                      }
+                    }
+                  });
+                  _saveData();
+                  Navigator.pop(dialogContext);
+                  _showSnack('تم تحديث إعدادات العملة والمحصلة');
+                },
+                child: const Text('حفظ'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   void _syncTransferAttachments(TransactionItem sourceItem) {
     final groupId = sourceItem.transferGroupId;
     if (!sourceItem.isTransfer || groupId == null) return;
@@ -471,11 +652,18 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     required CashBox fromBox,
     required CashBox toBox,
     required double amount,
+    double? convertedIncomingAmount,
     String? note,
   }) {
     final now = DateTime.now();
     final groupId = 'tr_${now.microsecondsSinceEpoch}';
-    final cleanNote = (note != null && note.trim().isNotEmpty) ? note.trim() : null;
+    final cleanNote =
+        (note != null && note.trim().isNotEmpty) ? note.trim() : null;
+
+    final double incomingAmount = convertedIncomingAmount ??
+        (fromBox.currency == toBox.currency
+            ? amount
+            : (amount * fromBox.rateToBase) / toBox.rateToBase);
 
     final outgoing = TransactionItem(
       id: '${groupId}_out',
@@ -492,7 +680,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     final incoming = TransactionItem(
       id: '${groupId}_in',
       title: 'تحويل من ${fromBox.name}',
-      amount: amount,
+      amount: incomingAmount,
       isIncome: true,
       date: now,
       isTransfer: true,
@@ -509,7 +697,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     _saveData();
 
     _showSnack(
-      'تم تحويل ${formatAmount(amount)} من "${fromBox.name}" إلى "${toBox.name}"',
+      'تم تحويل ${formatAmount(amount)} ${fromBox.currency} إلى "${toBox.name}" (${formatAmount(incomingAmount)} ${toBox.currency})',
       action: SnackBarAction(
         label: 'تراجع',
         onPressed: () {
@@ -548,7 +736,9 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     }
 
     final amountController = TextEditingController(
-      text: initialAmount != null ? formatAmount(initialAmount).replaceAll(',', '') : '',
+      text: initialAmount != null
+          ? formatAmount(initialAmount).replaceAll(',', '')
+          : '',
     );
     final noteController = TextEditingController(text: initialNote ?? '');
 
@@ -556,6 +746,17 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) {
+          final fromBox = _boxes[fromIdx];
+          final toBox = _boxes[toIdx];
+          final rawAmt = double.tryParse(
+                _normalizeArabicNumbers(
+                    amountController.text.trim().replaceAll(',', '')),
+              ) ??
+              0;
+          final estimatedTo = (fromBox.currency == toBox.currency)
+              ? rawAmt
+              : (rawAmt * fromBox.rateToBase) / toBox.rateToBase;
+
           return AlertDialog(
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
@@ -590,10 +791,11 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                       ),
                     ),
                     items: List.generate(_boxes.length, (i) {
+                      final b = _boxes[i];
                       return DropdownMenuItem<int>(
                         value: i,
                         child: Text(
-                          '${_boxes[i].name} (${formatSignedAmount(_boxes[i].balance)})',
+                          '${b.name} (${formatSignedAmount(b.balance, currency: b.currency)})',
                           overflow: TextOverflow.ellipsis,
                         ),
                       );
@@ -601,9 +803,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                     onChanged: (val) {
                       if (val == null) return;
                       setDialogState(() {
-                        if (val == toIdx) {
-                          toIdx = fromIdx;
-                        }
+                        if (val == toIdx) toIdx = fromIdx;
                         fromIdx = val;
                       });
                     },
@@ -628,10 +828,11 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                       ),
                     ),
                     items: List.generate(_boxes.length, (i) {
+                      final b = _boxes[i];
                       return DropdownMenuItem<int>(
                         value: i,
                         child: Text(
-                          '${_boxes[i].name} (${formatSignedAmount(_boxes[i].balance)})',
+                          '${b.name} (${formatSignedAmount(b.balance, currency: b.currency)})',
                           overflow: TextOverflow.ellipsis,
                         ),
                       );
@@ -639,9 +840,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                     onChanged: (val) {
                       if (val == null) return;
                       setDialogState(() {
-                        if (val == fromIdx) {
-                          fromIdx = toIdx;
-                        }
+                        if (val == fromIdx) fromIdx = toIdx;
                         toIdx = val;
                       });
                     },
@@ -652,9 +851,10 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                     autofocus: initialAmount == null,
                     keyboardType:
                         const TextInputType.numberWithOptions(decimal: true),
+                    onChanged: (_) => setDialogState(() {}),
                     decoration: InputDecoration(
-                      labelText: 'المبلغ',
-                      hintText: 'مثال: 50000',
+                      labelText: 'المبلغ (${fromBox.currency})',
+                      hintText: 'مثال: 500',
                       prefixIcon: const Icon(Icons.payments_outlined, size: 20),
                       filled: true,
                       fillColor: const Color(0xFFF4F6F9),
@@ -664,12 +864,30 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                       ),
                     ),
                   ),
+                  if (fromBox.currency != toBox.currency && rawAmt > 0) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEBF4FF),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        'التقديري بالصندوق المستلم: ${formatAmount(estimatedTo)} ${toBox.currency}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF2B6CB0),
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 10),
                   TextField(
                     controller: noteController,
                     decoration: InputDecoration(
                       labelText: 'ملاحظة (اختياري)',
-                      hintText: 'مثال: تمويل مصاريف المنزل',
                       filled: true,
                       fillColor: const Color(0xFFF4F6F9),
                       border: OutlineInputBorder(
@@ -691,11 +909,12 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                   backgroundColor: const Color(0xFF2B6CB0),
                 ),
                 onPressed: () {
-                  final rawAmt = _normalizeArabicNumbers(
-                    amountController.text.trim().replaceAll(',', ''),
-                  );
-                  final amount = double.tryParse(rawAmt) ?? 0;
-                  if (amount <= 0) {
+                  final amt = double.tryParse(
+                        _normalizeArabicNumbers(
+                            amountController.text.trim().replaceAll(',', '')),
+                      ) ??
+                      0;
+                  if (amt <= 0) {
                     _showSnack('أدخل مبلغاً صحيحاً أكبر من صفر');
                     return;
                   }
@@ -705,9 +924,10 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                   }
                   Navigator.pop(dialogContext);
                   _executeTransfer(
-                    fromBox: _boxes[fromIdx],
-                    toBox: _boxes[toIdx],
-                    amount: amount,
+                    fromBox: fromBox,
+                    toBox: toBox,
+                    amount: amt,
+                    convertedIncomingAmount: estimatedTo,
                     note: noteController.text,
                   );
                 },
@@ -748,7 +968,9 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
         }
         if (shortName.length >= 2) {
           pos = normText.indexOf(shortName);
-          if (pos == -1 && shortName.startsWith('ال') && shortName.length >= 4) {
+          if (pos == -1 &&
+              shortName.startsWith('ال') &&
+              shortName.length >= 4) {
             pos = normText.indexOf(shortName.substring(2));
           }
         }
@@ -840,13 +1062,13 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                         ),
                       ),
                       title: Text(
-                        b.name,
+                        '${b.name} (${b.currency})',
                         style: const TextStyle(fontWeight: FontWeight.w600),
                       ),
                       trailing: Directionality(
                         textDirection: TextDirection.ltr,
                         child: Text(
-                          formatSignedAmount(b.balance),
+                          formatSignedAmount(b.balance, currency: b.currency),
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
                             color: b.balance < 0
@@ -873,7 +1095,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
 
     final match = RegExp(r'\d+(\.\d+)?').firstMatch(text);
     if (match == null) {
-      _showSnack('لم أجد رقماً في الأمر. مثال: صرفت 5000 خبز أو حولت 50000 من المحل للمنزل');
+      _showSnack(
+          'لم أجد رقماً في الأمر. مثال: صرفت 5000 خبز أو حولت 500 من المحل للمنزل');
       return;
     }
 
@@ -889,8 +1112,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
       'نقل',
       'نقلت',
     ];
-    final isTransferCmd = transferWords.any((w) => normalized.contains(w));
-    if (isTransferCmd) {
+    if (transferWords.any((w) => normalized.contains(w))) {
       await _handleTransferCommand(rawText, amount);
       return;
     }
@@ -948,7 +1170,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
       for (final b in _boxes) {
         for (int i = b.items.length - 1; i >= 0; i--) {
           if (b.items[i].transferGroupId == groupId) {
-            removedEntries.add(_RemovedEntry(box: b, index: i, item: b.items[i]));
+            removedEntries
+                .add(_RemovedEntry(box: b, index: i, item: b.items[i]));
           }
         }
       }
@@ -1034,7 +1257,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
-                          'محصلة الصندوق الرئيسي الحالية',
+                          'محصلة الصندوق الرئيسي الموحدة',
                           style: TextStyle(
                             fontSize: 12,
                             color: Color(0xFF6B7A8C),
@@ -1044,7 +1267,10 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                         Directionality(
                           textDirection: TextDirection.ltr,
                           child: Text(
-                            formatSignedAmount(_allBoxesBalance),
+                            formatSignedAmount(
+                              _allBoxesBalance,
+                              currency: _baseCurrency,
+                            ),
                             style: TextStyle(
                               fontSize: 22,
                               fontWeight: FontWeight.bold,
@@ -1150,12 +1376,13 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                 onPressed: () {
                   final boxMap = <String, double>{};
                   for (final b in _boxes) {
-                    boxMap[b.name] = b.balance;
+                    boxMap['${b.name} (${b.currency})'] = b.baseBalance;
                   }
                   final snapshot = BalanceSnapshot(
                     id: DateTime.now().microsecondsSinceEpoch.toString(),
                     date: selectedDate,
                     label: labelController.text.trim(),
+                    baseCurrency: _baseCurrency,
                     totalBalance: _allBoxesBalance,
                     totalIncome: _allBoxesIncome,
                     totalExpense: _allBoxesExpense,
@@ -1191,6 +1418,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
       MaterialPageRoute(
         builder: (_) => BalanceComparisonPage(
           snapshots: _snapshots,
+          fallbackCurrency: _baseCurrency,
           onSaveNewSnapshot: _showSaveSnapshotDialog,
           onDeleteSnapshot: (snapshot) {
             setState(() {
@@ -1336,7 +1564,6 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                   ),
                 ),
                 title: const Text('تصوير الإيصال بالكاميرا'),
-                subtitle: const Text('التقاط صورة جديدة الآن'),
                 onTap: () {
                   Navigator.pop(sheetContext);
                   _pickReceipt(item, ImageSource.camera);
@@ -1355,7 +1582,6 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                   ),
                 ),
                 title: const Text('اختيار صورة من المعرض'),
-                subtitle: const Text('إرفاق صورة إيصال محفوظة سابقاً'),
                 onTap: () {
                   Navigator.pop(sheetContext);
                   _pickReceipt(item, ImageSource.gallery);
@@ -1503,45 +1729,119 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
 
   Future<void> _showAddBoxDialog() async {
     final nameController = TextEditingController();
+    final currencyController = TextEditingController(text: _baseCurrency);
+    final rateController = TextEditingController(text: '1');
+
     await showDialog(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('إضافة صندوق جديد'),
-        content: TextField(
-          controller: nameController,
-          autofocus: true,
-          decoration: InputDecoration(
-            hintText: 'مثال: صندوق المحل أو صندوق المنزل',
-            filled: true,
-            fillColor: const Color(0xFFF4F6F9),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(14),
-              borderSide: BorderSide.none,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          return AlertDialog(
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            title: const Text('إضافة صندوق جديد'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: nameController,
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      hintText: 'مثال: صندوق الدولار أو صندوق المحل',
+                      filled: true,
+                      fillColor: const Color(0xFFF4F6F9),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: currencyController,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: InputDecoration(
+                      labelText: 'رمز العملة',
+                      hintText: 'USD, EUR, SAR, SYP...',
+                      filled: true,
+                      fillColor: const Color(0xFFF4F6F9),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: kCommonCurrencies.map((c) {
+                      return ChoiceChip(
+                        label: Text(c, style: const TextStyle(fontSize: 11)),
+                        selected:
+                            currencyController.text.trim().toUpperCase() == c,
+                        onSelected: (_) {
+                          setDialogState(() {
+                            currencyController.text = c;
+                            if (c == _baseCurrency) rateController.text = '1';
+                          });
+                        },
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: rateController,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: InputDecoration(
+                      labelText: 'سعر الصرف مقابل $_baseCurrency',
+                      helperText: '1 من عملة الصندوق = كم $_baseCurrency؟',
+                      filled: true,
+                      fillColor: const Color(0xFFF4F6F9),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('إلغاء'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final name = nameController.text.trim();
-              if (name.isNotEmpty) {
-                setState(() {
-                  _boxes.add(CashBox(name: name));
-                  _selectedBoxIndex = _boxes.length - 1;
-                  _selectedFilter = 0;
-                });
-                _saveData();
-                Navigator.pop(dialogContext);
-              }
-            },
-            child: const Text('إضافة'),
-          ),
-        ],
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('إلغاء'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  final name = nameController.text.trim();
+                  if (name.isEmpty) return;
+                  final curr = currencyController.text.trim().toUpperCase();
+                  final rate = double.tryParse(
+                        _normalizeArabicNumbers(rateController.text.trim()),
+                      ) ??
+                      1.0;
+                  setState(() {
+                    _boxes.add(
+                      CashBox(
+                        name: name,
+                        currency: curr.isEmpty ? _baseCurrency : curr,
+                        rateToBase: rate > 0 ? rate : 1.0,
+                      ),
+                    );
+                    _selectedBoxIndex = _boxes.length - 1;
+                    _selectedFilter = 0;
+                  });
+                  _saveData();
+                  Navigator.pop(dialogContext);
+                },
+                child: const Text('إضافة'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -1630,14 +1930,14 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
   Widget build(BuildContext context) {
     if (_isLoading) {
       return const Scaffold(
-        body: Center(
-          child: CircularProgressIndicator(),
-        ),
+        body: Center(child: CircularProgressIndicator()),
       );
     }
 
     final displayName =
-        _isMasterSelected ? 'الصندوق الرئيسي (محصلة الكل)' : _currentBox.name;
+        _isMasterSelected ? 'الصندوق الرئيسي (موحد)' : _currentBox.name;
+    final displayCurrency =
+        _isMasterSelected ? _baseCurrency : _currentBox.currency;
     final displayBalance =
         _isMasterSelected ? _allBoxesBalance : _currentBox.balance;
     final displayIncome =
@@ -1666,10 +1966,10 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
               ),
             ),
             const SizedBox(width: 10),
-            const Column(
+            Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
+                const Text(
                   'دفتري',
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
@@ -1678,8 +1978,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                   ),
                 ),
                 Text(
-                  'المحاسبة الصوتية الذكية',
-                  style: TextStyle(
+                  'العملة الموحدة: $_baseCurrency',
+                  style: const TextStyle(
                     fontSize: 11,
                     color: Color(0xFF6B7A8C),
                   ),
@@ -1690,42 +1990,16 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
         ),
         actions: [
           IconButton(
+            tooltip: 'إعدادات العملات',
+            onPressed: _showCurrencySettingsDialog,
+            icon: const Icon(Icons.currency_exchange_rounded,
+                color: Color(0xFF0F6E6E)),
+          ),
+          IconButton(
             tooltip: 'تحويل بين الصناديق',
             onPressed: () => _showTransferDialog(),
             icon: const Icon(Icons.swap_horiz_rounded,
                 color: Color(0xFF2B6CB0)),
-          ),
-          IconButton(
-            tooltip: 'سجل ومقارنة الأرصدة',
-            onPressed: _openComparisonPage,
-            icon: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                const Icon(Icons.compare_arrows_rounded,
-                    color: Color(0xFF0F6E6E)),
-                if (_snapshots.isNotEmpty)
-                  Positioned(
-                    top: -4,
-                    left: -4,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 4, vertical: 1),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF0F6E6E),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        '${_snapshots.length}',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 9,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
           ),
           PopupMenuButton<String>(
             icon: const Icon(Icons.more_vert_rounded, color: Color(0xFF1A2530)),
@@ -1733,6 +2007,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
               borderRadius: BorderRadius.circular(14),
             ),
             onSelected: (value) {
+              if (value == 'currency') _showCurrencySettingsDialog();
               if (value == 'transfer') _showTransferDialog();
               if (value == 'save_snapshot') _showSaveSnapshotDialog();
               if (value == 'compare') _openComparisonPage();
@@ -1740,6 +2015,17 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
               if (value == 'delete') _confirmDeleteBox();
             },
             itemBuilder: (context) => [
+              const PopupMenuItem(
+                value: 'currency',
+                child: Row(
+                  children: [
+                    Icon(Icons.currency_exchange_rounded,
+                        size: 18, color: Color(0xFF0F6E6E)),
+                    SizedBox(width: 8),
+                    Text('إعدادات العملات والصرف'),
+                  ],
+                ),
+              ),
               const PopupMenuItem(
                 value: 'transfer',
                 child: Row(
@@ -1755,8 +2041,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                 value: 'save_snapshot',
                 child: Row(
                   children: [
-                    Icon(Icons.bookmark_add_outlined,
-                        size: 18, color: Color(0xFF0F6E6E)),
+                    Icon(Icons.bookmark_add_outlined, size: 18),
                     SizedBox(width: 8),
                     Text('حفظ الرصيد بتاريخ'),
                   ],
@@ -1840,17 +2125,6 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                             : Border.all(
                                 color: const Color(0xFF0B4F54).withAlpha(70),
                               ),
-                        boxShadow: [
-                          if (isSelected)
-                            BoxShadow(
-                              color: (totalBal < 0
-                                      ? const Color(0xFFA62630)
-                                      : const Color(0xFF0B4F54))
-                                  .withAlpha(70),
-                              blurRadius: 8,
-                              offset: const Offset(0, 3),
-                            ),
-                        ],
                       ),
                       child: Row(
                         children: [
@@ -1887,7 +2161,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                             child: Directionality(
                               textDirection: TextDirection.ltr,
                               child: Text(
-                                formatSignedAmount(totalBal),
+                                formatSignedAmount(totalBal,
+                                    currency: _baseCurrency),
                                 style: TextStyle(
                                   color: isSelected
                                       ? Colors.white
@@ -1959,14 +2234,6 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                           ? const Color(0xFF0F6E6E)
                           : Colors.white,
                       borderRadius: BorderRadius.circular(16),
-                      boxShadow: [
-                        if (isSelected)
-                          BoxShadow(
-                            color: const Color(0xFF0F6E6E).withAlpha(65),
-                            blurRadius: 8,
-                            offset: const Offset(0, 3),
-                          ),
-                      ],
                     ),
                     child: Row(
                       children: [
@@ -1993,7 +2260,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                           child: Directionality(
                             textDirection: TextDirection.ltr,
                             child: Text(
-                              formatSignedAmount(current.balance),
+                              formatSignedAmount(current.balance,
+                                  currency: current.currency),
                               style: TextStyle(
                                 color: isSelected
                                     ? Colors.white
@@ -2053,28 +2321,16 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Flexible(
-                      child: Row(
-                        children: [
-                          if (_isMasterSelected) ...[
-                            const Icon(Icons.account_balance_rounded,
-                                color: Colors.white, size: 16),
-                            const SizedBox(width: 6),
-                          ],
-                          Flexible(
-                            child: Text(
-                              displayName,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: Colors.white.withAlpha(235),
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
+                      child: Text(
+                        displayName,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white.withAlpha(235),
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 10, vertical: 4),
@@ -2085,7 +2341,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                       child: Text(
                         _isMasterSelected
                             ? '${_boxes.length} صندوق • $displayCount عملية'
-                            : '$displayCount عملية',
+                            : '$displayCurrency • 1=${formatAmount(_currentBox.rateToBase)} $_baseCurrency',
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 11,
@@ -2100,7 +2356,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                   children: [
                     Text(
                       _isMasterSelected
-                          ? 'المحصلة الصافية لجميع الصناديق'
+                          ? 'المحصلة الموحدة لجميع الصناديق'
                           : 'الرصيد الصافي',
                       style: TextStyle(
                         color: Colors.white.withAlpha(195),
@@ -2134,10 +2390,11 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                   child: Directionality(
                     textDirection: TextDirection.ltr,
                     child: Text(
-                      formatSignedAmount(displayBalance),
+                      formatSignedAmount(displayBalance,
+                          currency: displayCurrency),
                       style: const TextStyle(
                         color: Colors.white,
-                        fontSize: 34,
+                        fontSize: 32,
                         fontWeight: FontWeight.bold,
                         letterSpacing: 0.5,
                       ),
@@ -2149,7 +2406,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                   children: [
                     Expanded(
                       child: _buildCardStat(
-                        label: 'الدخل',
+                        label: 'الدخل ($displayCurrency)',
                         value: formatAmount(displayIncome),
                         icon: Icons.arrow_downward_rounded,
                         iconColor: const Color(0xFF69F0AE),
@@ -2158,7 +2415,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                     const SizedBox(width: 12),
                     Expanded(
                       child: _buildCardStat(
-                        label: 'المصاريف',
+                        label: 'المصاريف ($displayCurrency)',
                         value: formatAmount(displayExpense),
                         icon: Icons.arrow_upward_rounded,
                         iconColor: const Color(0xFFFF8A80),
@@ -2268,15 +2525,6 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                             ),
                             textAlign: TextAlign.center,
                           ),
-                          const SizedBox(height: 6),
-                          const Text(
-                            'قل مثلاً: "صرفت 5000 خبز"\nأو: "حولت 50000 من المحل إلى المنزل"',
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: Color(0xFF7A8999),
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
                         ],
                       ),
                     ),
@@ -2302,10 +2550,12 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                               ? Icons.arrow_downward_rounded
                               : Icons.arrow_upward_rounded);
 
-                      final String displayTitle =
-                          (item.isTransfer && _isMasterSelected && !item.isIncome && item.peerBoxName != null)
-                              ? 'تحويل: ${ownerBox.name} ← ${item.peerBoxName}'
-                              : item.title;
+                      final String displayTitle = (item.isTransfer &&
+                              _isMasterSelected &&
+                              !item.isIncome &&
+                              item.peerBoxName != null)
+                          ? 'تحويل: ${ownerBox.name} ← ${item.peerBoxName}'
+                          : item.title;
 
                       final String typeBadge = item.isTransfer
                           ? (_isMasterSelected
@@ -2313,10 +2563,10 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                               : (item.isIncome ? 'تحويل وارد' : 'تحويل صادر'))
                           : (item.isIncome ? 'دخل' : 'مصروف');
 
-                      final String amountText =
-                          (item.isTransfer && _isMasterSelected)
-                              ? formatAmount(item.amount)
-                              : '${item.isIncome ? '+' : '-'}${formatAmount(item.amount)}';
+                      final String amountText = (item.isTransfer &&
+                              _isMasterSelected)
+                          ? '${formatAmount(item.amount)} ${ownerBox.currency}'
+                          : '${item.isIncome ? '+' : '-'}${formatAmount(item.amount)} ${ownerBox.currency}';
 
                       final hasNote =
                           item.note != null && item.note!.trim().isNotEmpty;
@@ -2426,7 +2676,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                                                       BorderRadius.circular(6),
                                                 ),
                                                 child: Text(
-                                                  ownerBox.name,
+                                                  '${ownerBox.name} (${ownerBox.currency})',
                                                   style: const TextStyle(
                                                     fontSize: 11,
                                                     fontWeight: FontWeight.w600,
@@ -2453,7 +2703,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                                       amountText,
                                       style: TextStyle(
                                         fontWeight: FontWeight.bold,
-                                        fontSize: 15,
+                                        fontSize: 14,
                                         color: color,
                                       ),
                                     ),
@@ -2470,8 +2720,6 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                                   ),
                                 ],
                               ),
-
-                              // عرض الملاحظة أو صورة الإيصال المصغّرة إن وُجدت
                               if (hasNote || hasReceipt) ...[
                                 const SizedBox(height: 10),
                                 Row(
@@ -2537,13 +2785,10 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                                   ],
                                 ),
                               ],
-
                               const SizedBox(height: 10),
                               const Divider(
                                   height: 1, color: Color(0xFFF0F2F5)),
                               const SizedBox(height: 8),
-
-                              // أزرار الملاحظة وتصوير الإيصال
                               Row(
                                 children: [
                                   Expanded(
@@ -2583,7 +2828,6 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                   ),
           ),
 
-          // شريط تنبيه الاستماع الصوتي
           if (_isListening)
             Container(
               width: double.infinity,
@@ -2631,8 +2875,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                       onSubmitted: _processCommand,
                       decoration: InputDecoration(
                         hintText: _isMasterSelected
-                            ? 'سجّل أو قل "حولت 50000 من.. إلى.."'
-                            : 'سجّل في ${_currentBox.name}...',
+                            ? 'سجّل أو قل "حولت 500 من.. إلى.."'
+                            : 'سجّل في ${_currentBox.name} (${_currentBox.currency})...',
                         hintStyle: const TextStyle(
                           color: Color(0xFF8A98A8),
                           fontSize: 13,
@@ -2659,7 +2903,6 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                       ),
                       onPressed: () => _processCommand(_controller.text),
                       icon: const Icon(Icons.send_rounded, size: 20),
-                      tooltip: 'إضافة',
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -2679,7 +2922,6 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                         _isListening ? Icons.stop_rounded : Icons.mic_rounded,
                         size: 24,
                       ),
-                      tooltip: 'أمر صوتي',
                     ),
                   ),
                 ],
@@ -2741,9 +2983,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
         decoration: BoxDecoration(
-          color: isActive
-              ? activeColor.withAlpha(22)
-              : const Color(0xFFF4F6F9),
+          color:
+              isActive ? activeColor.withAlpha(22) : const Color(0xFFF4F6F9),
           borderRadius: BorderRadius.circular(10),
         ),
         child: Row(
@@ -2856,12 +3097,14 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
 
 class BalanceComparisonPage extends StatefulWidget {
   final List<BalanceSnapshot> snapshots;
+  final String fallbackCurrency;
   final Future<void> Function() onSaveNewSnapshot;
   final void Function(BalanceSnapshot snapshot) onDeleteSnapshot;
 
   const BalanceComparisonPage({
     super.key,
     required this.snapshots,
+    required this.fallbackCurrency,
     required this.onSaveNewSnapshot,
     required this.onDeleteSnapshot,
   });
@@ -2924,11 +3167,7 @@ class _BalanceComparisonPageState extends State<BalanceComparisonPage> {
           TextButton.icon(
             onPressed: () async {
               await widget.onSaveNewSnapshot();
-              if (mounted) {
-                setState(() {
-                  _syncSelections();
-                });
-              }
+              if (mounted) setState(() => _syncSelections());
             },
             icon: const Icon(Icons.bookmark_add_rounded, size: 18),
             label: const Text('حفظ الآن'),
@@ -2965,18 +3204,9 @@ class _BalanceComparisonPageState extends State<BalanceComparisonPage> {
                     ),
                     const SizedBox(height: 6),
                     const Text(
-                      'احفظ رصيد الصندوق الرئيسي في تواريخ مختلفة لتتمكن من مقارنة الزيادة والنقصان بسهولة.',
+                      'احفظ رصيد الصندوق الرئيسي في تواريخ مختلفة لمقارنة التغيّر بالعملة الموحدة.',
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 13, color: Color(0xFF6B7A8C)),
-                    ),
-                    const SizedBox(height: 16),
-                    FilledButton.icon(
-                      onPressed: () async {
-                        await widget.onSaveNewSnapshot();
-                        if (mounted) setState(() => _syncSelections());
-                      },
-                      icon: const Icon(Icons.bookmark_add_rounded),
-                      label: const Text('حفظ أول رصيد الآن'),
                     ),
                   ],
                 ),
@@ -2986,33 +3216,7 @@ class _BalanceComparisonPageState extends State<BalanceComparisonPage> {
               padding: const EdgeInsets.all(16),
               children: [
                 if (olderSnap != null && newerSnap != null)
-                  _buildComparisonCard(list, olderSnap, newerSnap)
-                else
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    margin: const EdgeInsets.only(bottom: 16),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFE6F4F1),
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: const Row(
-                      children: [
-                        Icon(Icons.info_outline_rounded,
-                            color: Color(0xFF0F6E6E)),
-                        SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            'احفظ رصيداً بتاريخ آخر لتظهر لك لوحة المقارنة المباشرة بين تاريخين.',
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: Color(0xFF0B4F54),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-
+                  _buildComparisonCard(list, olderSnap, newerSnap),
                 const Text(
                   'الأرصدة المحفوظة حسب التاريخ',
                   style: TextStyle(
@@ -3022,9 +3226,11 @@ class _BalanceComparisonPageState extends State<BalanceComparisonPage> {
                   ),
                 ),
                 const SizedBox(height: 10),
-
                 ...List.generate(list.length, (index) {
                   final snap = list[index];
+                  final curr = snap.baseCurrency.isEmpty
+                      ? widget.fallbackCurrency
+                      : snap.baseCurrency;
                   final prevSnap =
                       index + 1 < list.length ? list[index + 1] : null;
                   final diffFromPrev = prevSnap != null
@@ -3037,13 +3243,6 @@ class _BalanceComparisonPageState extends State<BalanceComparisonPage> {
                     decoration: BoxDecoration(
                       color: Colors.white,
                       borderRadius: BorderRadius.circular(18),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withAlpha(10),
-                          blurRadius: 8,
-                          offset: const Offset(0, 2),
-                        ),
-                      ],
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -3092,9 +3291,10 @@ class _BalanceComparisonPageState extends State<BalanceComparisonPage> {
                                 Directionality(
                                   textDirection: TextDirection.ltr,
                                   child: Text(
-                                    formatSignedAmount(snap.totalBalance),
+                                    formatSignedAmount(snap.totalBalance,
+                                        currency: curr),
                                     style: TextStyle(
-                                      fontSize: 17,
+                                      fontSize: 16,
                                       fontWeight: FontWeight.bold,
                                       color: snap.totalBalance < 0
                                           ? const Color(0xFFD64545)
@@ -3106,7 +3306,7 @@ class _BalanceComparisonPageState extends State<BalanceComparisonPage> {
                                   Directionality(
                                     textDirection: TextDirection.ltr,
                                     child: Text(
-                                      'عن السابق: ${formatSignedAmount(diffFromPrev)}',
+                                      'عن السابق: ${formatSignedAmount(diffFromPrev, currency: curr)}',
                                       style: TextStyle(
                                         fontSize: 11,
                                         fontWeight: FontWeight.w600,
@@ -3120,64 +3320,15 @@ class _BalanceComparisonPageState extends State<BalanceComparisonPage> {
                             ),
                             IconButton(
                               visualDensity: VisualDensity.compact,
-                              icon: const Icon(
-                                Icons.delete_outline_rounded,
-                                size: 20,
-                                color: Color(0xFF9AA7B5),
-                              ),
+                              icon: const Icon(Icons.delete_outline_rounded,
+                                  size: 20, color: Color(0xFF9AA7B5)),
                               onPressed: () {
                                 widget.onDeleteSnapshot(snap);
-                                setState(() {
-                                  _syncSelections();
-                                });
+                                setState(() => _syncSelections());
                               },
                             ),
                           ],
                         ),
-                        if (snap.boxBalances.isNotEmpty) ...[
-                          const SizedBox(height: 10),
-                          const Divider(height: 1, color: Color(0xFFF0F2F5)),
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 6,
-                            children: snap.boxBalances.entries.map((entry) {
-                              return Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 9, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFF4F6F9),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      '${entry.key}: ',
-                                      style: const TextStyle(
-                                        fontSize: 11,
-                                        color: Color(0xFF5A6B7C),
-                                      ),
-                                    ),
-                                    Directionality(
-                                      textDirection: TextDirection.ltr,
-                                      child: Text(
-                                        formatSignedAmount(entry.value),
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.bold,
-                                          color: entry.value < 0
-                                              ? const Color(0xFFD64545)
-                                              : const Color(0xFF1A2530),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              );
-                            }).toList(),
-                          ),
-                        ],
                       ],
                     ),
                   );
@@ -3192,12 +3343,11 @@ class _BalanceComparisonPageState extends State<BalanceComparisonPage> {
     BalanceSnapshot older,
     BalanceSnapshot newer,
   ) {
+    final curr = newer.baseCurrency.isEmpty
+        ? widget.fallbackCurrency
+        : newer.baseCurrency;
     final diff = newer.totalBalance - older.totalBalance;
     final isUp = diff >= 0;
-    final allBoxNames = <String>{
-      ...older.boxBalances.keys,
-      ...newer.boxBalances.keys,
-    }.toList();
 
     return Container(
       margin: const EdgeInsets.only(bottom: 20),
@@ -3205,30 +3355,17 @@ class _BalanceComparisonPageState extends State<BalanceComparisonPage> {
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(20),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withAlpha(12),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          ),
-        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
-            children: [
-              Icon(Icons.compare_arrows_rounded, color: Color(0xFF0F6E6E)),
-              SizedBox(width: 8),
-              Text(
-                'مقارنة مباشرة بين تاريخين',
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.bold,
-                  color: Color(0xFF1A2530),
-                ),
-              ),
-            ],
+          const Text(
+            'مقارنة مباشرة بين تاريخين',
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.bold,
+              color: Color(0xFF1A2530),
+            ),
           ),
           const SizedBox(height: 12),
           Row(
@@ -3282,9 +3419,9 @@ class _BalanceComparisonPageState extends State<BalanceComparisonPage> {
                     Directionality(
                       textDirection: TextDirection.ltr,
                       child: Text(
-                        formatSignedAmount(diff),
+                        formatSignedAmount(diff, currency: curr),
                         style: TextStyle(
-                          fontSize: 24,
+                          fontSize: 22,
                           fontWeight: FontWeight.bold,
                           color: isUp
                               ? const Color(0xFF1B8A5A)
@@ -3306,95 +3443,6 @@ class _BalanceComparisonPageState extends State<BalanceComparisonPage> {
               ],
             ),
           ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: _buildCompareMiniStat(
-                  'رصيد التاريخ الأول',
-                  older.totalBalance,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _buildCompareMiniStat(
-                  'رصيد التاريخ الثاني',
-                  newer.totalBalance,
-                ),
-              ),
-            ],
-          ),
-          if (allBoxNames.isNotEmpty) ...[
-            const SizedBox(height: 14),
-            const Divider(height: 1, color: Color(0xFFF0F2F5)),
-            const SizedBox(height: 10),
-            const Text(
-              'تفصيل الفرق حسب الصناديق:',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
-                color: Color(0xFF5A6B7C),
-              ),
-            ),
-            const SizedBox(height: 6),
-            ...allBoxNames.map((boxName) {
-              final v1 = older.boxBalances[boxName] ?? 0.0;
-              final v2 = newer.boxBalances[boxName] ?? 0.0;
-              final boxDiff = v2 - v1;
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        boxName,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFF1A2530),
-                        ),
-                      ),
-                    ),
-                    Directionality(
-                      textDirection: TextDirection.ltr,
-                      child: Text(
-                        '${formatSignedAmount(v1)} → ${formatSignedAmount(v2)}',
-                        style: const TextStyle(
-                          fontSize: 11,
-                          color: Color(0xFF6B7A8C),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 7, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: boxDiff >= 0
-                            ? const Color(0xFF1B8A5A).withAlpha(22)
-                            : const Color(0xFFD64545).withAlpha(22),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Directionality(
-                        textDirection: TextDirection.ltr,
-                        child: Text(
-                          formatSignedAmount(boxDiff),
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                            color: boxDiff >= 0
-                                ? const Color(0xFF1B8A5A)
-                                : const Color(0xFFD64545),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }),
-          ],
         ],
       ),
     );
@@ -3409,10 +3457,8 @@ class _BalanceComparisonPageState extends State<BalanceComparisonPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          label,
-          style: const TextStyle(fontSize: 11, color: Color(0xFF6B7A8C)),
-        ),
+        Text(label,
+            style: const TextStyle(fontSize: 11, color: Color(0xFF6B7A8C))),
         const SizedBox(height: 4),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -3445,39 +3491,6 @@ class _BalanceComparisonPageState extends State<BalanceComparisonPage> {
           ),
         ),
       ],
-    );
-  }
-
-  Widget _buildCompareMiniStat(String label, double value) {
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF4F6F9),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: const TextStyle(fontSize: 11, color: Color(0xFF6B7A8C)),
-          ),
-          const SizedBox(height: 4),
-          Directionality(
-            textDirection: TextDirection.ltr,
-            child: Text(
-              formatSignedAmount(value),
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.bold,
-                color: value < 0
-                    ? const Color(0xFFD64545)
-                    : const Color(0xFF1A2530),
-              ),
-            ),
-          ),
-        ],
-      ),
     );
   }
 }
