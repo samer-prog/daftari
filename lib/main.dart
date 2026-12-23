@@ -562,7 +562,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  Future> _buildBackup() async {
+  Future _buildBackup() async {
     final recs = <String, String>{};
     for (final b in _boxes) {
       for (final it in b.items) {
