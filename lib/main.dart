@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 void main() {
@@ -58,6 +60,29 @@ class TransactionItem {
     this.note,
     this.receiptPath,
   });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'amount': amount,
+        'isIncome': isIncome,
+        'date': date.toIso8601String(),
+        'note': note,
+        'receiptPath': receiptPath,
+      };
+
+  factory TransactionItem.fromJson(Map<String, dynamic> json) {
+    return TransactionItem(
+      id: (json['id'] ?? DateTime.now().microsecondsSinceEpoch.toString())
+          .toString(),
+      title: (json['title'] ?? '').toString(),
+      amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
+      isIncome: json['isIncome'] == true,
+      date: DateTime.tryParse((json['date'] ?? '').toString()) ?? DateTime.now(),
+      note: json['note']?.toString(),
+      receiptPath: json['receiptPath']?.toString(),
+    );
+  }
 }
 
 class CashBox {
@@ -74,6 +99,22 @@ class CashBox {
       items.where((e) => !e.isIncome).fold(0.0, (sum, e) => sum + e.amount);
 
   double get balance => totalIncome - totalExpense;
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'items': items.map((e) => e.toJson()).toList(),
+      };
+
+  factory CashBox.fromJson(Map<String, dynamic> json) {
+    final rawItems = (json['items'] as List?) ?? [];
+    return CashBox(
+      name: (json['name'] ?? 'صندوق').toString(),
+      items: rawItems
+          .whereType()
+          .map((e) => TransactionItem.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+    );
+  }
 }
 
 class AccountingHomePage extends StatefulWidget {
@@ -94,6 +135,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
   int _selectedBoxIndex = 0;
   int _selectedFilter = 0; // 0: الكل، 1: الدخل، 2: المصاريف
   bool _isListening = false;
+  bool _isLoading = true;
 
   CashBox get _currentBox => _boxes[_selectedBoxIndex];
 
@@ -105,6 +147,65 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
       return _currentBox.items.where((e) => !e.isIncome).toList();
     }
     return _currentBox.items;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _loadData();
+  }
+
+  Future<File> _getDataFile() async {
+    final dir = await getApplicationDocumentsDirectory();
+    return File('${dir.path}/daftari_data.json');
+  }
+
+  Future<void> _loadData() async {
+    try {
+      final file = await _getDataFile();
+      if (await file.exists()) {
+        final content = await file.readAsString();
+        final decoded = jsonDecode(content);
+        if (decoded is Map<String, dynamic>) {
+          final rawBoxes = (decoded['boxes'] as List?) ?? [];
+          final loadedBoxes = rawBoxes
+              .whereType()
+              .map((e) => CashBox.fromJson(Map<String, dynamic>.from(e)))
+              .toList();
+          if (loadedBoxes.isNotEmpty) {
+            final savedIndex =
+                (decoded['selectedBoxIndex'] as num?)?.toInt() ?? 0;
+            if (mounted) {
+              setState(() {
+                _boxes
+                  ..clear()
+                  ..addAll(loadedBoxes);
+                _selectedBoxIndex = savedIndex.clamp(0, _boxes.length - 1);
+              });
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // الاحتفاظ بالصندوق الافتراضي في حال عدم وجود ملف سابق
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  Future<void> _saveData() async {
+    try {
+      final file = await _getDataFile();
+      final payload = {
+        'selectedBoxIndex': _selectedBoxIndex,
+        'boxes': _boxes.map((b) => b.toJson()).toList(),
+      };
+      await file.writeAsString(jsonEncode(payload));
+    } catch (_) {
+      // تجاهل أخطاء الكتابة المؤقتة
+    }
   }
 
   String _formatAmount(double value) {
@@ -186,6 +287,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
       );
       _controller.clear();
     });
+    _saveData();
   }
 
   void _deleteTransaction(TransactionItem item) {
@@ -196,6 +298,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     setState(() {
       box.items.removeAt(removedIndex);
     });
+    _saveData();
 
     ScaffoldMessenger.of(context).clearSnackBars();
     ScaffoldMessenger.of(context).showSnackBar(
@@ -212,6 +315,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                   : box.items.length;
               box.items.insert(insertAt, item);
             });
+            _saveData();
           },
         ),
       ),
@@ -244,6 +348,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
             TextButton(
               onPressed: () {
                 setState(() => item.note = null);
+                _saveData();
                 Navigator.pop(dialogContext);
               },
               child: Text(
@@ -261,6 +366,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
               setState(() {
                 item.note = text.isEmpty ? null : text;
               });
+              _saveData();
               Navigator.pop(dialogContext);
             },
             child: const Text('حفظ'),
@@ -277,9 +383,21 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
         imageQuality: 80,
       );
       if (picked != null && mounted) {
+        final dir = await getApplicationDocumentsDirectory();
+        final receiptsDir = Directory('${dir.path}/receipts');
+        if (!await receiptsDir.exists()) {
+          await receiptsDir.create(recursive: true);
+        }
+        final ext =
+            picked.path.contains('.') ? picked.path.split('.').last : 'jpg';
+        final savedPath =
+            '${receiptsDir.path}/receipt_${DateTime.now().microsecondsSinceEpoch}.$ext';
+        await File(picked.path).copy(savedPath);
+
         setState(() {
-          item.receiptPath = picked.path;
+          item.receiptPath = savedPath;
         });
+        _saveData();
       }
     } catch (_) {
       if (mounted) {
@@ -441,6 +559,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                     ),
                     onPressed: () {
                       setState(() => item.receiptPath = null);
+                      _saveData();
                       Navigator.pop(dialogContext);
                     },
                     icon: const Icon(Icons.delete_outline_rounded),
@@ -526,6 +645,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                   _selectedBoxIndex = _boxes.length - 1;
                   _selectedFilter = 0;
                 });
+                _saveData();
                 Navigator.pop(dialogContext);
               }
             },
@@ -567,6 +687,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                 setState(() {
                   _currentBox.name = name;
                 });
+                _saveData();
                 Navigator.pop(dialogContext);
               }
             },
@@ -600,6 +721,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                 }
                 _selectedFilter = 0;
               });
+              _saveData();
               Navigator.pop(dialogContext);
             },
             child: const Text('حذف'),
@@ -617,6 +739,14 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
 
   @override
   Widget build(BuildContext context) {
+    if (_isLoading) {
+      return const Scaffold(
+        body: Center(
+          child: CircularProgressIndicator(),
+        ),
+      );
+    }
+
     final box = _currentBox;
     final filtered = _filteredItems;
 
@@ -751,6 +881,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                       _selectedBoxIndex = index;
                       _selectedFilter = 0;
                     });
+                    _saveData();
                   },
                   borderRadius: BorderRadius.circular(16),
                   child: AnimatedContainer(
@@ -1199,7 +1330,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                               ],
 
                               const SizedBox(height: 10),
-                              const Divider(height: 1, color: Color(0xFFF0F2F5)),
+                              const Divider(
+                                  height: 1, color: Color(0xFFF0F2F5)),
                               const SizedBox(height: 8),
 
                               // أزرار الملاحظة وتصوير الإيصال بجانب كل دفعة
@@ -1354,7 +1486,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     required bool isActive,
     required VoidCallback onTap,
   }) {
-    final activeColor = const Color(0xFF0F6E6E);
+    const activeColor = Color(0xFF0F6E6E);
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(10),
