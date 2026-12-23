@@ -1,0 +1,1738 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:file_selector/file_selector.dart' as fs;
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:local_auth/local_auth.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:pdf/pdf.dart';
+import 'package:printing/printing.dart';
+import 'package:share_plus/share_plus.dart' as sp;
+import 'package:speech_to_text/speech_to_text.dart' as stt;
+
+void main() => runApp(const DaftariApp());
+
+const kSYP = 'SYP';
+const kUSD = 'USD';
+const kTeal = Color(0xFF0F6E6E);
+
+String cLabel(String c) => c == kUSD ? 'دولار (USD)' : 'ليرة سورية (SYP)';
+
+double conv(double a, String from, String to, double rate) {
+  if (from == to) return a;
+  final r = rate > 0 ? rate : 150.0;
+  return from == kUSD ? a * r : a / r;
+}
+
+String fmtN(double v) {
+  final neg = v < 0;
+  final rd = (v.abs() * 100).roundToDouble() / 100;
+  final whole = (rd - rd.truncateToDouble()).abs() < 0.001;
+  final parts = (whole ? rd.toStringAsFixed(0) : rd.toStringAsFixed(2)).split('.');
+  final ip = parts[0].replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (m) => '${m[1]},');
+  final res = parts.length > 1 ? '$ip.${parts[1]}' : ip;
+  return neg ? '-$res' : res;
+}
+
+String fmtS(double v, [String? c]) {
+  final s = '${v > 0 ? '+' : ''}${fmtN(v)}';
+  return (c == null || c.isEmpty) ? s : '$s $c';
+}
+
+String fmtD(DateTime d) => '${d.year}/${d.month.toString().padLeft(2, '0')}/${d.day.toString().padLeft(2, '0')}';
+String fmtDT(DateTime d) => '${fmtD(d)} ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+String esc(String s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll('\n', '<br/>');
+
+String normNum(String s) {
+  const ar = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+  for (int i = 0; i < 10; i++) {
+    s = s.replaceAll(ar[i], '$i');
+  }
+  return s;
+}
+
+String normTxt(String s) => normNum(s)
+    .replaceAll(RegExp(r'[\u064B-\u065F\u0670]'), '')
+    .replaceAll('أ', 'ا')
+    .replaceAll('إ', 'ا')
+    .replaceAll('آ', 'ا')
+    .replaceAll('ة', 'ه')
+    .replaceAll('ى', 'ي')
+    .toLowerCase();
+
+InputDecoration fieldDec(String label, {String? hint, String? pre, String? suf}) => InputDecoration(
+      labelText: label,
+      hintText: hint,
+      prefixText: pre,
+      suffixText: suf,
+      filled: true,
+      fillColor: const Color(0xFFF4F6F9),
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+    );
+
+class DaftariApp extends StatelessWidget {
+  const DaftariApp({super.key});
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        debugShowCheckedModeBanner: false,
+        title: 'دفتري للمحاسبة',
+        theme: ThemeData(
+          useMaterial3: true,
+          scaffoldBackgroundColor: const Color(0xFFF4F6F9),
+          colorScheme: ColorScheme.fromSeed(seedColor: kTeal),
+          appBarTheme: const AppBarTheme(backgroundColor: Color(0xFFF4F6F9), surfaceTintColor: Colors.transparent, elevation: 0),
+        ),
+        builder: (_, child) => Directionality(textDirection: TextDirection.rtl, child: child!),
+        home: const HomePage(),
+      );
+}
+
+class TxItem {
+  final String id, title;
+  final double amount;
+  final bool isIncome, isTransfer;
+  final DateTime date;
+  final String? transferGroupId, peerBoxName;
+  String? note, receiptPath;
+
+  TxItem({
+    required this.id,
+    required this.title,
+    required this.amount,
+    required this.isIncome,
+    required this.date,
+    this.isTransfer = false,
+    this.transferGroupId,
+    this.peerBoxName,
+    this.note,
+    this.receiptPath,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'amount': amount,
+        'isIncome': isIncome,
+        'date': date.toIso8601String(),
+        'isTransfer': isTransfer,
+        'transferGroupId': transferGroupId,
+        'peerBoxName': peerBoxName,
+        'note': note,
+        'receiptPath': receiptPath,
+      };
+
+  factory TxItem.fromJson(Map<String, dynamic> j) => TxItem(
+        id: (j['id'] ?? DateTime.now().microsecondsSinceEpoch).toString(),
+        title: (j['title'] ?? '').toString(),
+        amount: (j['amount'] as num?)?.toDouble() ?? 0.0,
+        isIncome: j['isIncome'] == true,
+        date: DateTime.tryParse((j['date'] ?? '').toString()) ?? DateTime.now(),
+        isTransfer: j['isTransfer'] == true,
+        transferGroupId: j['transferGroupId']?.toString(),
+        peerBoxName: j['peerBoxName']?.toString(),
+        note: j['note']?.toString(),
+        receiptPath: j['receiptPath']?.toString(),
+      );
+}
+
+class CashBox {
+  String name, currency;
+  final List<TxItem> items;
+
+  CashBox({required this.name, String currency = kSYP, List<TxItem>? items})
+      : currency = currency == kUSD ? kUSD : kSYP,
+        items = items ?? [];
+
+  double get totalIncome => items.where((e) => e.isIncome && !e.isTransfer).fold(0.0, (s, e) => s + e.amount);
+  double get totalExpense => items.where((e) => !e.isIncome && !e.isTransfer).fold(0.0, (s, e) => s + e.amount);
+  double get balance => items.fold(0.0, (s, e) => s + (e.isIncome ? e.amount : -e.amount));
+  double incIn(String t, double r) => conv(totalIncome, currency, t, r);
+  double expIn(String t, double r) => conv(totalExpense, currency, t, r);
+  double balIn(String t, double r) => conv(balance, currency, t, r);
+
+  Map<String, dynamic> toJson() => {'name': name, 'currency': currency, 'items': items.map((e) => e.toJson()).toList()};
+
+  factory CashBox.fromJson(Map<String, dynamic> j) => CashBox(
+        name: (j['name'] ?? 'حساب').toString(),
+        currency: (j['currency'] ?? kSYP).toString().toUpperCase() == kUSD ? kUSD : kSYP,
+        items: ((j['items'] as List?) ?? []).whereType().map((e) => TxItem.fromJson(Map<String, dynamic>.from(e))).toList(),
+      );
+}
+
+class Snap {
+  final String id, label, baseCurrency;
+  final DateTime date;
+  final double usdToSypRate, totalBalance, totalIncome, totalExpense;
+
+  Snap({
+    required this.id,
+    required this.date,
+    required this.label,
+    required this.baseCurrency,
+    required this.usdToSypRate,
+    required this.totalBalance,
+    required this.totalIncome,
+    required this.totalExpense,
+  });
+
+  double balIn(String t, double fb) => conv(totalBalance, baseCurrency, t, usdToSypRate > 0 ? usdToSypRate : fb);
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'date': date.toIso8601String(),
+        'label': label,
+        'baseCurrency': baseCurrency,
+        'usdToSypRate': usdToSypRate,
+        'totalBalance': totalBalance,
+        'totalIncome': totalIncome,
+        'totalExpense': totalExpense,
+      };
+
+  factory Snap.fromJson(Map<String, dynamic> j) {
+    final r = (j['usdToSypRate'] as num?)?.toDouble() ?? 150.0;
+    return Snap(
+      id: (j['id'] ?? DateTime.now().microsecondsSinceEpoch).toString(),
+      date: DateTime.tryParse((j['date'] ?? '').toString()) ?? DateTime.now(),
+      label: (j['label'] ?? '').toString(),
+      baseCurrency: (j['baseCurrency'] ?? kSYP).toString().toUpperCase() == kUSD ? kUSD : kSYP,
+      usdToSypRate: r > 0 ? r : 150.0,
+      totalBalance: (j['totalBalance'] as num?)?.toDouble() ?? 0.0,
+      totalIncome: (j['totalIncome'] as num?)?.toDouble() ?? 0.0,
+      totalExpense: (j['totalExpense'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
+class BoxEntry {
+  final CashBox box;
+  final TxItem item;
+  BoxEntry(this.box, this.item);
+}
+
+String statementHtml({
+  required bool isMaster,
+  required String title,
+  required String period,
+  required String mode,
+  required String sumCurr,
+  required double rate,
+  required double inc,
+  required double exp,
+  required double net,
+  required double actual,
+  required List<CashBox> boxes,
+  required List<BoxEntry> entries,
+  required bool withRecs,
+}) {
+  final fc = mode == kSYP || mode == kUSD;
+  final bBuf = StringBuffer();
+  if (isMaster && boxes.isNotEmpty) {
+    bBuf.writeln('<h3>ملخص الحسابات</h3><table><thead><tr><th>الحساب</th><th>العملة</th><th>الدخل</th><th>المصاريف</th><th>الرصيد</th><th>المعادل ($sumCurr)</th></tr></thead><tbody>');
+    for (final b in boxes) {
+      final col = b.balance < 0 ? '#C53030' : '#1B8A5A';
+      bBuf.writeln('<tr><td><b>${esc(b.name)}</b></td><td>${b.currency}</td><td><span dir="ltr">${fmtN(b.totalIncome)} ${b.currency}</span></td><td><span dir="ltr">${fmtN(b.totalExpense)} ${b.currency}</span></td><td style="color:$col;font-weight:bold;"><span dir="ltr">${fmtS(b.balance, b.currency)}</span></td><td style="color:$col;font-weight:bold;"><span dir="ltr">${fmtS(b.balIn(sumCurr, rate), sumCurr)}</span></td></tr>');
+    }
+    bBuf.writeln('</tbody></table>');
+  }
+  final rBuf = StringBuffer();
+  final recBuf = StringBuffer();
+  int recN = 0;
+  if (entries.isEmpty) {
+    rBuf.writeln('<tr><td colspan="${isMaster ? 7 : 6}" style="text-align:center;padding:16px;">لا توجد عمليات</td></tr>');
+  } else {
+    for (int i = 0; i < entries.length; i++) {
+      final b = entries[i].box, it = entries[i].item;
+      final type = it.isTransfer ? (isMaster ? 'تحويل' : (it.isIncome ? 'وارد' : 'صادر')) : (it.isIncome ? 'دخل' : 'مصروف');
+      final col = it.isTransfer ? '#2B6CB0' : (it.isIncome ? '#1B8A5A' : '#C53030');
+      final rc = fc ? sumCurr : b.currency;
+      final ra = fc ? conv(it.amount, b.currency, sumCurr, rate) : it.amount;
+      final amtTxt = (it.isTransfer && isMaster) ? '${fmtN(ra)} $rc' : '${it.isIncome ? '+' : '-'}${fmtN(ra)} $rc';
+      final desc = (it.isTransfer && isMaster && !it.isIncome && it.peerBoxName != null) ? 'تحويل: ${b.name} ← ${it.peerBoxName}' : it.title;
+      final notes = <String>[];
+      if (fc && b.currency != sumCurr) notes.add('الأصل: ${fmtN(it.amount)} ${b.currency}');
+      if ((it.note ?? '').trim().isNotEmpty) notes.add(esc(it.note!.trim()));
+      final hasR = it.receiptPath != null && File(it.receiptPath!).existsSync();
+      if (hasR) notes.add('✓ إيصال');
+      if (withRecs && hasR && recN < 12) {
+        try {
+          final f = File(it.receiptPath!);
+          if (f.lengthSync() <= 2500000) {
+            final mime = it.receiptPath!.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+            recN++;
+            recBuf.writeln('<div class="rec"><b>#${i + 1} ${esc(desc)}</b> (<span dir="ltr">$amtTxt</span>)<br/><img src="data:$mime;base64,${base64Encode(f.readAsBytesSync())}"/></div>');
+          }
+        } catch (_) {}
+      }
+      rBuf.writeln('<tr><td>${i + 1}</td><td><span dir="ltr">${fmtDT(it.date)}</span></td><td><b>${esc(desc)}</b></td>${isMaster ? '<td>${esc(b.name)} (${b.currency})</td>' : ''}<td style="color:$col;font-weight:bold;">$type</td><td style="color:$col;font-weight:bold;"><span dir="ltr">$amtTxt</span></td><td>${notes.isEmpty ? '—' : notes.join('<br/>')}</td></tr>');
+    }
+  }
+  return '<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"/><style>@page{size:A4;margin:12mm;}*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact;}body{font-family:Tahoma,Arial,sans-serif;direction:rtl;color:#1A2530;font-size:11.5px;margin:0;}.hdr{background:#0F6E6E;color:#fff;padding:14px 16px;border-radius:10px;margin-bottom:12px;display:flex;justify-content:space-between;}.kpis{display:flex;gap:8px;margin-bottom:12px;}.kpi{flex:1;background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;padding:8px;}h3{color:#0B4F54;border-right:4px solid #0F6E6E;padding-right:8px;}table{width:100%;border-collapse:collapse;margin-bottom:12px;font-size:11px;}th{background:#0F6E6E;color:#fff;padding:6px;text-align:right;border:1px solid #0F6E6E;}td{padding:6px;border:1px solid #CBD5E1;vertical-align:top;}.rec{border:1px solid #CBD5E1;border-radius:8px;padding:8px;margin-bottom:8px;page-break-inside:avoid;}.rec img{max-width:100%;max-height:220px;margin-top:4px;}</style></head><body>'
+      '<div class="hdr"><div><div style="font-size:18px;font-weight:bold;">دفتري — كشف حساب</div><div>${esc(title)}</div><div style="font-size:11px;">العملة: ${fc ? cLabel(sumCurr) : 'الأصلية ($sumCurr)'}</div></div><div style="text-align:left;font-size:11px;"><div>${fmtDT(DateTime.now())}</div><div>الفترة: ${esc(period)}</div><div>1 USD = ${fmtN(rate)} SYP</div></div></div>'
+      '<div class="kpis"><div class="kpi"><small>الدخل</small><br/><b style="color:#1B8A5A;" dir="ltr">${fmtN(inc)} $sumCurr</b></div><div class="kpi"><small>المصاريف</small><br/><b style="color:#C53030;" dir="ltr">${fmtN(exp)} $sumCurr</b></div><div class="kpi"><small>صافي الفترة</small><br/><b dir="ltr">${fmtS(net, sumCurr)}</b></div><div class="kpi"><small>الرصيد الحالي</small><br/><b dir="ltr">${fmtS(actual, sumCurr)}</b></div></div>'
+      '$bBuf<h3>العمليات (${entries.length})</h3><table><thead><tr><th>#</th><th>التاريخ</th><th>البيان</th>${isMaster ? '<th>الحساب</th>' : ''}<th>النوع</th><th>المبلغ</th><th>ملاحظات</th></tr></thead><tbody>$rBuf</tbody></table>${recN > 0 ? '<h3>الإيصالات ($recN)</h3>$recBuf' : ''}</body></html>';
+}
+
+String compareHtml(List<Snap> snaps, String curr, double fbRate) {
+  final rows = StringBuffer();
+  for (int i = 0; i < snaps.length; i++) {
+    final s = snaps[i], v = s.balIn(curr, fbRate);
+    final prev = i + 1 < snaps.length ? snaps[i + 1].balIn(curr, fbRate) : null;
+    final diff = prev != null ? v - prev : null;
+    rows.writeln('<tr><td>${i + 1}</td><td><span dir="ltr">${fmtD(s.date)}</span></td><td>${s.label.isEmpty ? '—' : esc(s.label)}</td><td><span dir="ltr">1\$ = ${fmtN(s.usdToSypRate)}</span></td><td style="font-weight:bold;color:${v < 0 ? '#C53030' : '#1B8A5A'};"><span dir="ltr">${fmtS(v, curr)}</span></td><td>${diff == null ? '—' : '<span dir="ltr">${fmtS(diff, curr)}</span>'}</td></tr>');
+  }
+  return '<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"/><style>@page{size:A4;margin:12mm;}body{font-family:Tahoma,Arial,sans-serif;direction:rtl;font-size:11.5px;}table{width:100%;border-collapse:collapse;}th{background:#0F6E6E;color:#fff;padding:6px;text-align:right;}td{padding:6px;border:1px solid #CBD5E1;}</style></head><body><h2>دفتري — مقارنة الأرصدة ($curr)</h2><table><thead><tr><th>#</th><th>التاريخ</th><th>البيان</th><th>الصرف</th><th>المحصلة</th><th>الفرق</th></tr></thead><tbody>$rows</tbody></table></body></html>';
+}
+
+class HomePage extends StatefulWidget {
+  const HomePage({super.key});
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
+  final _ctrl = TextEditingController();
+  final _speech = stt.SpeechToText();
+  final _picker = ImagePicker();
+  final _auth = LocalAuthentication();
+
+  String _baseCurr = kSYP;
+  double _rate = 150.0;
+  final List<CashBox> _boxes = [CashBox(name: 'حساب الليرة', currency: kSYP), CashBox(name: 'حساب الدولار', currency: kUSD)];
+  final List<Snap> _snaps = [];
+
+  int _boxIdx = -1, _filter = 0;
+  bool _listening = false, _loading = true, _useBio = true, _locked = false, _bioOk = false, _noAutoLock = false, _hasLocal = false;
+  String? _pin, _recWord, _lastBk;
+  String _typedPin = '', _pinErr = '';
+  DateTime? _pausedAt;
+
+  bool get _isMaster => _boxIdx == -1;
+  CashBox get _curBox => _boxes[_boxIdx];
+  double get _allInc => _boxes.fold(0.0, (s, b) => s + b.incIn(_baseCurr, _rate));
+  double get _allExp => _boxes.fold(0.0, (s, b) => s + b.expIn(_baseCurr, _rate));
+  double get _allBal => _boxes.fold(0.0, (s, b) => s + b.balIn(_baseCurr, _rate));
+
+  List<BoxEntry> _entries(bool master) {
+    final res = <BoxEntry>[];
+    if (master) {
+      final outIds = <String>{};
+      for (final b in _boxes) {
+        for (final it in b.items) {
+          if (it.isTransfer && !it.isIncome && it.transferGroupId != null) outIds.add(it.transferGroupId!);
+        }
+      }
+      for (final b in _boxes) {
+        for (final it in b.items) {
+          if (it.isTransfer && it.isIncome && it.transferGroupId != null && outIds.contains(it.transferGroupId!)) continue;
+          res.add(BoxEntry(b, it));
+        }
+      }
+      res.sort((a, b) => b.item.date.compareTo(a.item.date));
+    } else {
+      for (final it in _curBox.items) {
+        res.add(BoxEntry(_curBox, it));
+      }
+    }
+    return res;
+  }
+
+  List<BoxEntry> get _filtered {
+    final all = _entries(_isMaster);
+    if (_filter == 1) return all.where((e) => e.item.isIncome && !e.item.isTransfer).toList();
+    if (_filter == 2) return all.where((e) => !e.item.isIncome && !e.item.isTransfer).toList();
+    if (_filter == 3) return all.where((e) => e.item.isTransfer).toList();
+    return all;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _init();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState st) {
+    if ((_pin ?? '').isEmpty) return;
+    if (st == AppLifecycleState.paused && !_noAutoLock) _pausedAt = DateTime.now();
+    if (st == AppLifecycleState.resumed) {
+      if (!_noAutoLock && _pausedAt != null && DateTime.now().difference(_pausedAt!).inSeconds >= 90) {
+        setState(() {
+          _locked = true;
+          _typedPin = '';
+          _pinErr = '';
+        });
+      }
+      _pausedAt = null;
+    }
+  }
+
+  Future<File> _appFile(String name) async => File('${(await getApplicationDocumentsDirectory()).path}/$name');
+
+  Future<void> _init() async {
+    await _loadData();
+    await _loadSec();
+    try {
+      final bio = await _auth.canCheckBiometrics || await _auth.isDeviceSupported();
+      final loc = await (await _appFile('daftari_local_restore.json')).exists();
+      if (mounted) {
+        setState(() {
+          _bioOk = bio;
+          _hasLocal = loc;
+          _loading = false;
+        });
+      }
+      if (_locked && _useBio && bio) Future.delayed(const Duration(milliseconds: 300), _bioUnlock);
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _loadSec() async {
+    try {
+      final f = await _appFile('daftari_security.json');
+      if (!await f.exists()) return;
+      final d = jsonDecode(await f.readAsString());
+      if (d is Map<String, dynamic>) {
+        final p = d['pinCode']?.toString();
+        _pin = (p != null && p.isNotEmpty) ? p : null;
+        _recWord = d['recoveryWord']?.toString();
+        _useBio = d['useBiometrics'] != false;
+        _lastBk = d['lastBackupDate']?.toString();
+        _locked = _pin != null;
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveSec() async {
+    try {
+      final f = await _appFile('daftari_security.json');
+      await f.writeAsString(jsonEncode({'pinCode': _pin, 'recoveryWord': _recWord, 'useBiometrics': _useBio, 'lastBackupDate': _lastBk}));
+    } catch (_) {}
+  }
+
+  Future<void> _loadData() async {
+    try {
+      final f = await _appFile('daftari_data.json');
+      if (!await f.exists()) return;
+      final d = jsonDecode(await f.readAsString());
+      if (d is Map<String, dynamic>) {
+        final ver = (d['dataVersion'] as num?)?.toInt() ?? 1;
+        final r = (d['usdToSypRate'] as num?)?.toDouble() ?? 150.0;
+        final lb = ((d['boxes'] as List?) ?? []).whereType().map((e) => CashBox.fromJson(Map<String, dynamic>.from(e))).toList();
+        final ls = ((d['snapshots'] as List?) ?? []).whereType().map((e) => Snap.fromJson(Map<String, dynamic>.from(e))).toList()
+          ..sort((a, b) => b.date.compareTo(a.date));
+        if (mounted) {
+          setState(() {
+            _baseCurr = (d['baseCurrency'] ?? kSYP).toString().toUpperCase() == kUSD ? kUSD : kSYP;
+            _rate = (ver >= 6 && r > 0) ? r : 150.0;
+            if (lb.isNotEmpty) {
+              _boxes
+                ..clear()
+                ..addAll(lb);
+            }
+            _snaps
+              ..clear()
+              ..addAll(ls);
+            _boxIdx = ((d['selectedBoxIndex'] as num?)?.toInt() ?? -1).clamp(-1, _boxes.length - 1);
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveData() async {
+    try {
+      final f = await _appFile('daftari_data.json');
+      await f.writeAsString(jsonEncode({
+        'dataVersion': 6,
+        'baseCurrency': _baseCurr,
+        'usdToSypRate': _rate,
+        'selectedBoxIndex': _boxIdx,
+        'boxes': _boxes.map((b) => b.toJson()).toList(),
+        'snapshots': _snaps.map((s) => s.toJson()).toList(),
+      }));
+    } catch (_) {}
+  }
+
+  void _snack(String msg, {SnackBarAction? action}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).clearSnackBars();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(behavior: SnackBarBehavior.floating, content: Text(msg), action: action));
+  }
+
+  void _showWait(String msg) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => Center(
+        child: Card(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [const CircularProgressIndicator(), const SizedBox(height: 12), Text(msg)]),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _bioUnlock() async {
+    if (!_locked) return;
+    try {
+      _noAutoLock = true;
+      final ok = await _auth.authenticate(localizedReason: 'فتح تطبيق دفتري', options: const AuthenticationOptions(biometricOnly: false, stickyAuth: true));
+      _noAutoLock = false;
+      if (ok && mounted) {
+        setState(() {
+          _locked = false;
+          _typedPin = '';
+          _pinErr = '';
+        });
+      }
+    } catch (_) {
+      _noAutoLock = false;
+      if (mounted) setState(() => _pinErr = 'أدخل الرمز السري للفتح');
+    }
+  }
+
+  void _pinTap(String d) {
+    if (_typedPin.length >= 4) return;
+    final nxt = _typedPin + d;
+    setState(() {
+      _typedPin = nxt;
+      _pinErr = '';
+    });
+    if (nxt.length == 4) {
+      if (nxt == _pin) {
+        setState(() {
+          _locked = false;
+          _typedPin = '';
+        });
+      } else {
+        Future.delayed(const Duration(milliseconds: 200), () {
+          if (mounted) {
+            setState(() {
+              _typedPin = '';
+              _pinErr = 'الرمز غير صحيح';
+            });
+          }
+        });
+      }
+    }
+  }
+
+  Future<void> _forgotPin() async {
+    if ((_recWord ?? '').trim().isEmpty) return;
+    final c = TextEditingController();
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('استرداد الدخول'),
+        content: TextField(controller: c, autofocus: true, decoration: fieldDec('كلمة الاسترداد')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+          FilledButton(
+            onPressed: () {
+              if (c.text.trim().toLowerCase() == _recWord!.trim().toLowerCase()) {
+                setState(() {
+                  _pin = null;
+                  _locked = false;
+                  _typedPin = '';
+                });
+                _saveSec();
+                Navigator.pop(ctx);
+                _snack('تم إلغاء القفل بنجاح');
+              } else {
+                Navigator.pop(ctx);
+                setState(() => _pinErr = 'كلمة الاسترداد غير مطابقة');
+              }
+            },
+            child: const Text('تحقق'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future> _buildBackup() async {
+    final recs = <String, String>{};
+    for (final b in _boxes) {
+      for (final it in b.items) {
+        final p = it.receiptPath;
+        if (p != null && p.isNotEmpty) {
+          final f = File(p);
+          final name = p.split('/').last;
+          if (!recs.containsKey(name) && await f.exists()) {
+            try {
+              if (await f.length() <= 4000000) recs[name] = base64Encode(await f.readAsBytes());
+            } catch (_) {}
+          }
+        }
+      }
+    }
+    return {
+      'app': 'daftari',
+      'createdAt': DateTime.now().toIso8601String(),
+      'dataVersion': 6,
+      'baseCurrency': _baseCurr,
+      'usdToSypRate': _rate,
+      'selectedBoxIndex': _boxIdx,
+      'boxes': _boxes.map((b) => b.toJson()).toList(),
+      'snapshots': _snaps.map((s) => s.toJson()).toList(),
+      'receiptImages': recs,
+    };
+  }
+
+  Future<void> _applyBackup(Map<String, dynamic> d) async {
+    final rDir = Directory('${(await getApplicationDocumentsDirectory()).path}/receipts');
+    if (!await rDir.exists()) await rDir.create(recursive: true);
+    if (d['receiptImages'] is Map) {
+      for (final e in (d['receiptImages'] as Map).entries) {
+        try {
+          await File('${rDir.path}/${e.key.toString().split('/').last}').writeAsBytes(base64Decode(e.value.toString()));
+        } catch (_) {}
+      }
+    }
+    final lb = ((d['boxes'] as List?) ?? []).whereType().map((e) => CashBox.fromJson(Map<String, dynamic>.from(e))).toList();
+    if (lb.isEmpty) throw Exception('ملف فارغ');
+    for (final b in lb) {
+      for (final it in b.items) {
+        if ((it.receiptPath ?? '').isNotEmpty) {
+          final c = '${rDir.path}/${it.receiptPath!.split('/').last}';
+          if (File(c).existsSync()) it.receiptPath = c;
+        }
+      }
+    }
+    final ls = ((d['snapshots'] as List?) ?? []).whereType().map((e) => Snap.fromJson(Map<String, dynamic>.from(e))).toList()
+      ..sort((a, b) => b.date.compareTo(a.date));
+    final r = (d['usdToSypRate'] as num?)?.toDouble() ?? 150.0;
+    setState(() {
+      _baseCurr = (d['baseCurrency'] ?? kSYP).toString().toUpperCase() == kUSD ? kUSD : kSYP;
+      _rate = r > 0 ? r : 150.0;
+      _boxes
+        ..clear()
+        ..addAll(lb);
+      _snaps
+        ..clear()
+        ..addAll(ls);
+      _boxIdx = ((d['selectedBoxIndex'] as num?)?.toInt() ?? -1).clamp(-1, _boxes.length - 1);
+      _filter = 0;
+    });
+    await _saveData();
+  }
+
+  Future<void> _exportBackup() async {
+    _showWait('جاري حزم النسخة الاحتياطية...');
+    bool open = true;
+    try {
+      final payload = await _buildBackup();
+      final n = DateTime.now();
+      final out = File('${(await getTemporaryDirectory()).path}/daftari_backup_${n.year}${n.month.toString().padLeft(2, '0')}${n.day.toString().padLeft(2, '0')}.json');
+      await out.writeAsString(jsonEncode(payload));
+      if (open && mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        open = false;
+      }
+      setState(() => _lastBk = fmtDT(n));
+      await _saveSec();
+      _noAutoLock = true;
+      await sp.Share.shareXFiles([sp.XFile(out.path)], subject: 'نسخة احتياطية - دفتري');
+      _noAutoLock = false;
+    } catch (e) {
+      _noAutoLock = false;
+      if (open && mounted) Navigator.of(context, rootNavigator: true).pop();
+      _snack('تعذّر التصدير: $e');
+    }
+  }
+
+  Future<void> _saveLocal({bool silent = false}) async {
+    try {
+      final f = await _appFile('daftari_local_restore.json');
+      await f.writeAsString(jsonEncode(await _buildBackup()));
+      if (mounted) {
+        setState(() {
+          _hasLocal = true;
+          _lastBk = fmtDT(DateTime.now());
+        });
+      }
+      await _saveSec();
+      if (!silent) _snack('تم حفظ نقطة استعادة محلية');
+    } catch (_) {
+      if (!silent) _snack('تعذّر الحفظ المحلي');
+    }
+  }
+
+  Future<void> _confirmRestore(Map<String, dynamic> d, String src) async {
+    final bl = (d['boxes'] as List?) ?? [];
+    int tx = 0;
+    for (final b in bl.whereType()) {
+      tx += ((b['items'] as List?) ?? []).length;
+    }
+    final rc = d['receiptImages'] is Map ? (d['receiptImages'] as Map).length : 0;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('تأكيد الاستعادة'),
+        content: Text('المصدر: $src\n• الحسابات: ${bl.length}\n• العمليات: $tx\n• الإيصالات: $rc\n\nسيتم حفظ بياناتك الحالية محلياً قبل الاستبدال.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('استعادة')),
+        ],
+      ),
+    );
+    if (ok == true && mounted) {
+      await _saveLocal(silent: true);
+      await _applyBackup(d);
+      _snack('تمت الاستعادة بنجاح');
+    }
+  }
+
+  Future<void> _importBackup() async {
+    try {
+      _noAutoLock = true;
+      final fs.XFile? picked = await fs.openFile();
+      _noAutoLock = false;
+      if (picked == null || !mounted) return;
+      final d = jsonDecode(await picked.readAsString());
+      if (d is! Map<String, dynamic> || d['boxes'] is! List) {
+        _snack('الملف غير صالح لدفتري');
+        return;
+      }
+      await _confirmRestore(d, picked.name);
+    } catch (_) {
+      _noAutoLock = false;
+      _snack('تعذّر قراءة ملف النسخة الاحتياطية');
+    }
+  }
+
+  Future<void> _pinDialog() async {
+    final pC = TextEditingController(text: _pin ?? '');
+    final rC = TextEditingController(text: _recWord ?? '');
+    bool bio = _useBio;
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (_, st) => AlertDialog(
+          title: const Text('القفل السري والبصمة'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(controller: pC, maxLength: 4, keyboardType: TextInputType.number, decoration: fieldDec('الرمز السري (4 أرقام)', hint: '1234')),
+              const SizedBox(height: 8),
+              TextField(controller: rC, decoration: fieldDec('كلمة استرداد احتياطية', hint: 'دمشق')),
+              SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('الفتح بالبصمة', style: TextStyle(fontSize: 13)), value: bio, onChanged: (v) => st(() => bio = v)),
+            ],
+          ),
+          actions: [
+            if (_pin != null)
+              TextButton(
+                onPressed: () {
+                  setState(() {
+                    _pin = null;
+                    _locked = false;
+                  });
+                  _saveSec();
+                  Navigator.pop(ctx);
+                  _snack('تم إيقاف القفل');
+                },
+                child: const Text('إيقاف', style: TextStyle(color: Colors.red)),
+              ),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+            FilledButton(
+              onPressed: () {
+                final clean = normNum(pC.text.trim());
+                if (!RegExp(r'^\d{4}$').hasMatch(clean)) {
+                  _snack('أدخل 4 أرقام بالضبط');
+                  return;
+                }
+                setState(() {
+                  _pin = clean;
+                  _recWord = rC.text.trim();
+                  _useBio = bio;
+                });
+                _saveSec();
+                Navigator.pop(ctx);
+                _snack('تم تفعيل القفل بنجاح');
+              },
+              child: const Text('حفظ'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _securitySheet() async {
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
+      builder: (sCtx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('الحماية والنسخ الاحتياطي', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+              if (_lastBk != null) Text('آخر نسخة: $_lastBk', style: const TextStyle(fontSize: 12, color: kTeal)),
+              const SizedBox(height: 10),
+              ListTile(
+                leading: const Icon(Icons.cloud_upload, color: kTeal),
+                title: const Text('تصدير ومشاركة نسخة شاملة (مع الإيصالات)'),
+                onTap: () {
+                  Navigator.pop(sCtx);
+                  _exportBackup();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.folder_open, color: Color(0xFF2B6CB0)),
+                title: const Text('استعادة نسخة احتياطية من ملف'),
+                onTap: () {
+                  Navigator.pop(sCtx);
+                  _importBackup();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.save, color: Color(0xFF1B8A5A)),
+                title: const Text('حفظ نقطة استعادة محلية فورية'),
+                trailing: _hasLocal
+                    ? TextButton(
+                        onPressed: () async {
+                          Navigator.pop(sCtx);
+                          final f = await _appFile('daftari_local_restore.json');
+                          if (await f.exists()) {
+                            final d = jsonDecode(await f.readAsString());
+                            if (d is Map<String, dynamic>) await _confirmRestore(d, 'النقطة المحلية');
+                          }
+                        },
+                        child: const Text('استرجاع'),
+                      )
+                    : null,
+                onTap: () {
+                  Navigator.pop(sCtx);
+                  _saveLocal();
+                },
+              ),
+              const Divider(),
+              ListTile(
+                leading: Icon(_pin != null ? Icons.lock : Icons.lock_open, color: _pin != null ? const Color(0xFF1B8A5A) : Colors.orange),
+                title: Text(_pin != null ? 'تعديل أو إيقاف القفل السري' : 'تفعيل القفل بالرمز والبصمة'),
+                onTap: () {
+                  Navigator.pop(sCtx);
+                  _pinDialog();
+                },
+              ),
+              if (_pin != null)
+                ListTile(
+                  leading: const Icon(Icons.lock, color: Colors.red),
+                  title: const Text('قفل التطبيق الآن'),
+                  onTap: () {
+                    Navigator.pop(sCtx);
+                    setState(() {
+                      _locked = true;
+                      _typedPin = '';
+                      _pinErr = '';
+                    });
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _runPdf(String html, String prefix, String title, bool share) async {
+    _showWait('جاري تجهيز ملف PDF...');
+    bool open = true;
+    try {
+      _noAutoLock = true;
+      final Uint8List bytes = await Printing.convertHtml(format: PdfPageFormat.a4, html: html);
+      if (open && mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        open = false;
+      }
+      final n = DateTime.now();
+      final fn = '${prefix}_${n.year}${n.month.toString().padLeft(2, '0')}${n.day.toString().padLeft(2, '0')}.pdf';
+      if (share) {
+        await Printing.sharePdf(bytes: bytes, filename: fn);
+      } else {
+        await Printing.layoutPdf(name: title, format: PdfPageFormat.a4, onLayout: (_) async => bytes);
+      }
+      _noAutoLock = false;
+    } catch (e) {
+      _noAutoLock = false;
+      if (open && mounted) Navigator.of(context, rootNavigator: true).pop();
+      _snack('تعذّر إنشاء PDF: $e');
+    }
+  }
+
+  Widget _currSwitch(String sel, ValueChanged<String> onChg) {
+    Widget b(String c, String t) => Expanded(
+          child: InkWell(
+            onTap: () => onChg(c),
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              decoration: BoxDecoration(
+                color: sel == c ? kTeal : const Color(0xFFF4F6F9),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Center(child: Text(t, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: sel == c ? Colors.white : Colors.black87))),
+            ),
+          ),
+        );
+    return Row(children: [b(kSYP, 'ليرة سورية (SYP)'), const SizedBox(width: 8), b(kUSD, 'دولار (USD)')]);
+  }
+
+  Future<void> _rateDialog() async {
+    String bSel = _baseCurr, boxSel = _isMaster ? _baseCurr : _curBox.currency;
+    final rC = TextEditingController(text: fmtN(_rate).replaceAll(',', ''));
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (_, st) => AlertDialog(
+          title: const Text('سعر الصرف والعملة'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(controller: rC, autofocus: true, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: fieldDec('سعر الدولار بالليرة', pre: '1\$ = ', suf: 'ل.س')),
+              const SizedBox(height: 12),
+              const Text('عملة الصندوق الرئيسي:', style: TextStyle(fontSize: 12)),
+              const SizedBox(height: 6),
+              _currSwitch(bSel, (v) => st(() => bSel = v)),
+              if (!_isMaster) ...[
+                const SizedBox(height: 12),
+                Text('عملة "${_curBox.name}":', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 6),
+                _currSwitch(boxSel, (v) => st(() => boxSel = v)),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+            FilledButton(
+              onPressed: () {
+                final r = double.tryParse(normNum(rC.text.trim().replaceAll(',', '')));
+                if (r == null || r <= 0) return;
+                setState(() {
+                  _rate = r;
+                  _baseCurr = bSel;
+                  if (!_isMaster) _curBox.currency = boxSel;
+                });
+                _saveData();
+                Navigator.pop(ctx);
+              },
+              child: const Text('حفظ'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _boxDialog({CashBox? edit}) async {
+    final nC = TextEditingController(text: edit?.name ?? '');
+    String curr = edit?.currency ?? kSYP;
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (_, st) => AlertDialog(
+          title: Text(edit == null ? 'حساب جديد' : 'تعديل الحساب'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(controller: nC, autofocus: true, decoration: fieldDec('اسم الحساب')),
+              const SizedBox(height: 12),
+              _currSwitch(curr, (v) => st(() => curr = v)),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+            FilledButton(
+              onPressed: () {
+                final n = nC.text.trim();
+                if (n.isEmpty) return;
+                setState(() {
+                  if (edit == null) {
+                    _boxes.add(CashBox(name: n, currency: curr));
+                    _boxIdx = _boxes.length - 1;
+                    _filter = 0;
+                  } else {
+                    edit.name = n;
+                    edit.currency = curr;
+                  }
+                });
+                _saveData();
+                Navigator.pop(ctx);
+              },
+              child: const Text('حفظ'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _transferDialog({double? initAmt, String? initNote}) async {
+    if (_boxes.length < 2) {
+      final oc = _boxes.first.currency == kUSD ? kSYP : kUSD;
+      setState(() => _boxes.add(CashBox(name: oc == kSYP ? 'حساب الليرة' : 'حساب الدولار', currency: oc)));
+      _saveData();
+    }
+    int fIdx = _isMaster ? 0 : _boxIdx.clamp(0, _boxes.length - 1);
+    int tIdx = fIdx == 0 ? 1 : 0;
+    final aC = TextEditingController(text: initAmt != null ? fmtN(initAmt).replaceAll(',', '') : '');
+    final rC = TextEditingController(text: fmtN(_rate).replaceAll(',', ''));
+    final nC = TextEditingController(text: initNote ?? '');
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (_, st) {
+          final fb = _boxes[fIdx], tb = _boxes[tIdx];
+          final amt = double.tryParse(normNum(aC.text.trim().replaceAll(',', ''))) ?? 0;
+          final r = double.tryParse(normNum(rC.text.trim().replaceAll(',', ''))) ?? _rate;
+          final outAmt = conv(amt, fb.currency, tb.currency, r);
+          DropdownButton<int> dd(int val, ValueChanged<int> chg) => DropdownButton<int>(
+                value: val,
+                isExpanded: true,
+                items: List.generate(_boxes.length, (i) => DropdownMenuItem(value: i, child: Text('${_boxes[i].name} (${_boxes[i].currency})'))),
+                onChanged: (v) {
+                  if (v != null) chg(v);
+                },
+              );
+          return AlertDialog(
+            title: const Text('تحويل بين الحسابات'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  dd(fIdx, (v) => st(() {
+                        if (v == tIdx) tIdx = fIdx;
+                        fIdx = v;
+                      })),
+                  dd(tIdx, (v) => st(() {
+                        if (v == fIdx) fIdx = tIdx;
+                        tIdx = v;
+                      })),
+                  const SizedBox(height: 8),
+                  TextField(controller: aC, keyboardType: const TextInputType.numberWithOptions(decimal: true), onChanged: (_) => st(() {}), decoration: fieldDec('المبلغ (${fb.currency})')),
+                  if (fb.currency != tb.currency) ...[
+                    const SizedBox(height: 8),
+                    TextField(controller: rC, keyboardType: const TextInputType.numberWithOptions(decimal: true), onChanged: (_) => st(() {}), decoration: fieldDec('سعر الصرف (1\$ = كم ل.س)')),
+                    if (amt > 0) Padding(padding: const EdgeInsets.only(top: 6), child: Text('المعادل: ${fmtN(outAmt)} ${tb.currency}', style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF2B6CB0)))),
+                  ],
+                  const SizedBox(height: 8),
+                  TextField(controller: nC, decoration: fieldDec('ملاحظة (اختياري)')),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+              FilledButton(
+                onPressed: () {
+                  if (amt <= 0 || r <= 0) return;
+                  final now = DateTime.now(), gid = 'tr_${now.microsecondsSinceEpoch}';
+                  final note = [if (nC.text.trim().isNotEmpty) nC.text.trim(), if (fb.currency != tb.currency) '1\$=${fmtN(r)}'].join(' • ');
+                  setState(() {
+                    _rate = r;
+                    fb.items.insert(0, TxItem(id: '${gid}_o', title: 'تحويل إلى ${tb.name}', amount: amt, isIncome: false, date: now, isTransfer: true, transferGroupId: gid, peerBoxName: tb.name, note: note.isEmpty ? null : note));
+                    tb.items.insert(0, TxItem(id: '${gid}_i', title: 'تحويل من ${fb.name}', amount: outAmt, isIncome: true, date: now, isTransfer: true, transferGroupId: gid, peerBoxName: fb.name, note: note.isEmpty ? null : note));
+                    _ctrl.clear();
+                  });
+                  _saveData();
+                  Navigator.pop(ctx);
+                  _snack('تم التحويل بنجاح');
+                },
+                child: const Text('تأكيد'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _pdfSheet() async {
+    bool all = _isMaster, withRecs = false;
+    String pCurr = _isMaster ? _baseCurr : _curBox.currency;
+    int period = 0;
+    DateTime cStart = DateTime.now().subtract(const Duration(days: 30)), cEnd = DateTime.now();
+
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
+      builder: (sCtx) => StatefulBuilder(
+        builder: (bCtx, st) {
+          void go(bool share) {
+            Navigator.pop(sCtx);
+            final now = DateTime.now();
+            DateTime? s, e;
+            String pLbl = 'كل الأوقات';
+            if (period == 1) {
+              s = DateTime(now.year, now.month, now.day);
+              e = DateTime(now.year, now.month, now.day, 23, 59, 59);
+              pLbl = 'اليوم';
+            } else if (period == 2) {
+              s = DateTime(now.year, now.month, now.day).subtract(const Duration(days: 6));
+              e = DateTime(now.year, now.month, now.day, 23, 59, 59);
+              pLbl = 'آخر 7 أيام';
+            } else if (period == 3) {
+              s = DateTime(now.year, now.month, 1);
+              e = DateTime(now.year, now.month, now.day, 23, 59, 59);
+              pLbl = 'هذا الشهر';
+            } else if (period == 4) {
+              s = DateTime(cStart.year, cStart.month, cStart.day);
+              e = DateTime(cEnd.year, cEnd.month, cEnd.day, 23, 59, 59);
+              pLbl = '${fmtD(s)} - ${fmtD(e)}';
+            }
+            var list = _entries(all);
+            if (s != null && e != null) list = list.where((x) => !x.item.date.isBefore(s!) && !x.item.date.isAfter(e!)).toList();
+            final sc = (pCurr == kSYP || pCurr == kUSD) ? pCurr : (all ? _baseCurr : _curBox.currency);
+            double inc = 0, exp = 0, net = 0;
+            for (final x in list) {
+              final v = conv(x.item.amount, x.box.currency, sc, _rate);
+              if (x.item.isTransfer) {
+                if (!all) net += x.item.isIncome ? v : -v;
+              } else if (x.item.isIncome) {
+                inc += v;
+                net += v;
+              } else {
+                exp += v;
+                net -= v;
+              }
+            }
+            final act = all ? _boxes.fold(0.0, (a, b) => a + b.balIn(sc, _rate)) : _curBox.balIn(sc, _rate);
+            final ttl = all ? 'التقرير الشامل — الصندوق الرئيسي' : 'كشف حساب: ${_curBox.name}';
+            _runPdf(statementHtml(isMaster: all, title: ttl, period: pLbl, mode: pCurr, sumCurr: sc, rate: _rate, inc: inc, exp: exp, net: net, actual: act, boxes: _boxes, entries: list, withRecs: withRecs), 'daftari_$sc', ttl, share);
+          }
+
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('تصدير كشف حساب PDF', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 10),
+                  if (!_isMaster)
+                    Wrap(spacing: 6, children: [
+                      ChoiceChip(label: Text(_curBox.name), selected: !all, onSelected: (_) => st(() => all = false)),
+                      ChoiceChip(label: const Text('كل الحسابات'), selected: all, onSelected: (_) => st(() => all = true)),
+                    ]),
+                  const SizedBox(height: 8),
+                  const Text('عملة الملف:', style: TextStyle(fontSize: 12)),
+                  Wrap(spacing: 6, children: [
+                    ChoiceChip(label: const Text('ليرة سورية'), selected: pCurr == kSYP, onSelected: (_) => st(() => pCurr = kSYP)),
+                    ChoiceChip(label: const Text('دولار'), selected: pCurr == kUSD, onSelected: (_) => st(() => pCurr = kUSD)),
+                    ChoiceChip(label: const Text('الأصلية'), selected: pCurr == 'ORIG', onSelected: (_) => st(() => pCurr = 'ORIG')),
+                  ]),
+                  const SizedBox(height: 8),
+                  const Text('الفترة:', style: TextStyle(fontSize: 12)),
+                  Wrap(spacing: 6, children: [
+                    for (final p in [(0, 'الكل'), (1, 'اليوم'), (2, '7 أيام'), (3, 'الشهر'), (4, 'مخصص')])
+                      ChoiceChip(label: Text(p.$2), selected: period == p.$1, onSelected: (_) => st(() => period = p.$1)),
+                  ]),
+                  if (period == 4)
+                    Row(children: [
+                      TextButton(
+                          onPressed: () async {
+                            final d = await showDatePicker(context: bCtx, initialDate: cStart, firstDate: DateTime(2020), lastDate: DateTime(2100));
+                            if (d != null) st(() => cStart = d);
+                          },
+                          child: Text('من: ${fmtD(cStart)}')),
+                      TextButton(
+                          onPressed: () async {
+                            final d = await showDatePicker(context: bCtx, initialDate: cEnd, firstDate: DateTime(2020), lastDate: DateTime(2100));
+                            if (d != null) st(() => cEnd = d);
+                          },
+                          child: Text('إلى: ${fmtD(cEnd)}')),
+                    ]),
+                  SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('تضمين صور الإيصالات', style: TextStyle(fontSize: 13)), value: withRecs, onChanged: (v) => st(() => withRecs = v)),
+                  Row(children: [
+                    Expanded(child: FilledButton.icon(onPressed: () => go(true), icon: const Icon(Icons.share, size: 18), label: const Text('مشاركة PDF'))),
+                    const SizedBox(width: 8),
+                    Expanded(child: OutlinedButton.icon(onPressed: () => go(false), icon: const Icon(Icons.print, size: 18), label: const Text('معاينة / حفظ'))),
+                  ]),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _process(String raw) async {
+    final t = normNum(raw.trim());
+    if (t.isEmpty) return;
+    final m = RegExp(r'\d+(\.\d+)?').firstMatch(t);
+    if (m == null) {
+      _snack('أدخل رقماً مع العملية');
+      return;
+    }
+    final amt = double.tryParse(m.group(0)!) ?? 0;
+    if (amt <= 0) return;
+    final nt = normTxt(t);
+    if (['حولت', 'تحويل', 'حول', 'انقل', 'نقل', 'تصريف'].any(nt.contains)) {
+      await _transferDialog(initAmt: amt, initNote: raw.trim());
+      return;
+    }
+    final isInc = ['دخل', 'داخل', 'قبضت', 'قبض', 'ايراد', 'مبيعات', 'ربح', 'له', 'وارد', 'استلمت', 'وصلني'].any(nt.contains);
+    CashBox target;
+    if (_isMaster) {
+      if (_boxes.length == 1) {
+        target = _boxes.first;
+      } else {
+        final c = await showModalBottomSheet<CashBox>(
+          context: context,
+          builder: (sCtx) => SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: _boxes.map((b) => ListTile(title: Text('${b.name} (${b.currency})'), onTap: () => Navigator.pop(sCtx, b))).toList(),
+            ),
+          ),
+        );
+        if (c == null || !mounted) return;
+        target = c;
+      }
+    } else {
+      target = _curBox;
+    }
+    setState(() {
+      target.items.insert(0, TxItem(id: '${DateTime.now().microsecondsSinceEpoch}', title: raw.trim(), amount: amt, isIncome: isInc, date: DateTime.now()));
+      _ctrl.clear();
+    });
+    _saveData();
+  }
+
+  void _syncMeta(TxItem it) {
+    if (!it.isTransfer || it.transferGroupId == null) return;
+    for (final b in _boxes) {
+      for (final x in b.items) {
+        if (x.transferGroupId == it.transferGroupId && x.id != it.id) {
+          x.note = it.note;
+          x.receiptPath = it.receiptPath;
+        }
+      }
+    }
+  }
+
+  void _delTx(CashBox b, TxItem it) {
+    setState(() {
+      if (it.isTransfer && it.transferGroupId != null) {
+        for (final x in _boxes) {
+          x.items.removeWhere((e) => e.transferGroupId == it.transferGroupId);
+        }
+      } else {
+        b.items.remove(it);
+      }
+    });
+    _saveData();
+  }
+
+  Future<void> _noteDialog(TxItem it) async {
+    final c = TextEditingController(text: it.note ?? '');
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('ملاحظة'),
+        content: TextField(controller: c, maxLines: 3, autofocus: true, decoration: fieldDec('اكتب ملاحظة')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+          FilledButton(
+            onPressed: () {
+              setState(() {
+                it.note = c.text.trim().isEmpty ? null : c.text.trim();
+                _syncMeta(it);
+              });
+              _saveData();
+              Navigator.pop(ctx);
+            },
+            child: const Text('حفظ'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _pickImg(TxItem it, ImageSource src) async {
+    try {
+      _noAutoLock = true;
+      final p = await _picker.pickImage(source: src, imageQuality: 80);
+      _noAutoLock = false;
+      if (p != null && mounted) {
+        final rDir = Directory('${(await getApplicationDocumentsDirectory()).path}/receipts');
+        if (!await rDir.exists()) await rDir.create(recursive: true);
+        final dest = '${rDir.path}/rec_${DateTime.now().microsecondsSinceEpoch}.jpg';
+        await File(p.path).copy(dest);
+        setState(() {
+          it.receiptPath = dest;
+          _syncMeta(it);
+        });
+        _saveData();
+      }
+    } catch (_) {
+      _noAutoLock = false;
+      _snack('تعذّر فتح الكاميرا أو المعرض');
+    }
+  }
+
+  Future<void> _receiptTap(TxItem it) async {
+    final p = it.receiptPath;
+    if (p != null && File(p).existsSync()) {
+      await showDialog(
+        context: context,
+        builder: (ctx) => Dialog(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ConstrainedBox(constraints: const BoxConstraints(maxHeight: 400), child: InteractiveViewer(child: Image.file(File(p)))),
+              Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+                TextButton(
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _pickImg(it, ImageSource.camera);
+                    },
+                    child: const Text('تغيير')),
+                TextButton(
+                    onPressed: () {
+                      setState(() {
+                        it.receiptPath = null;
+                        _syncMeta(it);
+                      });
+                      _saveData();
+                      Navigator.pop(ctx);
+                    },
+                    child: const Text('حذف', style: TextStyle(color: Colors.red))),
+                TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إغلاق')),
+              ]),
+            ],
+          ),
+        ),
+      );
+      return;
+    }
+    await showModalBottomSheet(
+      context: context,
+      builder: (sCtx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+              leading: const Icon(Icons.camera_alt),
+              title: const Text('الكاميرا'),
+              onTap: () {
+                Navigator.pop(sCtx);
+                _pickImg(it, ImageSource.camera);
+              }),
+          ListTile(
+              leading: const Icon(Icons.photo_library),
+              title: const Text('المعرض'),
+              onTap: () {
+                Navigator.pop(sCtx);
+                _pickImg(it, ImageSource.gallery);
+              }),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _snapDialog() async {
+    DateTime d = DateTime.now();
+    final lC = TextEditingController();
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (bCtx, st) => AlertDialog(
+          title: const Text('حفظ الرصيد بتاريخ'),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            ListTile(
+              leading: const Icon(Icons.calendar_today),
+              title: Text(fmtD(d)),
+              onTap: () async {
+                final p = await showDatePicker(context: bCtx, initialDate: d, firstDate: DateTime(2020), lastDate: DateTime(2100));
+                if (p != null) st(() => d = p);
+              },
+            ),
+            TextField(controller: lC, decoration: fieldDec('بيان اختياري')),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+            FilledButton(
+              onPressed: () {
+                setState(() {
+                  _snaps.add(Snap(id: '${DateTime.now().microsecondsSinceEpoch}', date: d, label: lC.text.trim(), baseCurrency: _baseCurr, usdToSypRate: _rate, totalBalance: _allBal, totalIncome: _allInc, totalExpense: _allExp));
+                  _snaps.sort((a, b) => b.date.compareTo(a.date));
+                });
+                _saveData();
+                Navigator.pop(ctx);
+                _snack('تم حفظ الرصيد');
+              },
+              child: const Text('حفظ'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _compareSheet() async {
+    String vc = _baseCurr;
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (sCtx) => StatefulBuilder(
+        builder: (_, st) => SafeArea(
+          child: SizedBox(
+            height: MediaQuery.of(context).size.height * 0.7,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(children: [
+                Row(children: [
+                  const Expanded(child: Text('مقارنة الأرصدة', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold))),
+                  TextButton(onPressed: () => st(() => vc = vc == kSYP ? kUSD : kSYP), child: Text('عرض: $vc')),
+                  if (_snaps.isNotEmpty)
+                    IconButton(
+                      icon: const Icon(Icons.picture_as_pdf, color: Colors.red),
+                      onPressed: () {
+                        Navigator.pop(sCtx);
+                        _runPdf(compareHtml(_snaps, vc, _rate), 'daftari_cmp_$vc', 'مقارنة الأرصدة', true);
+                      },
+                    ),
+                ]),
+                Expanded(
+                  child: _snaps.isEmpty
+                      ? const Center(child: Text('لا توجد أرصدة محفوظة'))
+                      : ListView.builder(
+                          itemCount: _snaps.length,
+                          itemBuilder: (_, i) {
+                            final s = _snaps[i], v = s.balIn(vc, _rate);
+                            final diff = i + 1 < _snaps.length ? v - _snaps[i + 1].balIn(vc, _rate) : null;
+                            return Card(
+                              child: ListTile(
+                                title: Text('${fmtD(s.date)} ${s.label}'),
+                                subtitle: Text('1\$ = ${fmtN(s.usdToSypRate)} ل.س'),
+                                trailing: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.end, children: [
+                                  Directionality(textDirection: TextDirection.ltr, child: Text(fmtS(v, vc), style: TextStyle(fontWeight: FontWeight.bold, color: v < 0 ? Colors.red : const Color(0xFF1B8A5A)))),
+                                  if (diff != null) Directionality(textDirection: TextDirection.ltr, child: Text('الفرق: ${fmtS(diff, vc)}', style: const TextStyle(fontSize: 11))),
+                                ]),
+                                onLongPress: () {
+                                  setState(() => _snaps.removeAt(i));
+                                  _saveData();
+                                  st(() {});
+                                },
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ]),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _toggleMic() async {
+    if (!_listening) {
+      final ok = await _speech.initialize(
+        onStatus: (s) {
+          if ((s == 'done' || s == 'notListening') && mounted) setState(() => _listening = false);
+        },
+        onError: (_) {
+          if (mounted) setState(() => _listening = false);
+        },
+      );
+      if (ok) {
+        setState(() => _listening = true);
+        _speech.listen(
+          localeId: 'ar_SA',
+          onResult: (r) {
+            if (!mounted) return;
+            setState(() => _ctrl.text = r.recognizedWords);
+            if (r.finalResult && r.recognizedWords.isNotEmpty) {
+              setState(() => _listening = false);
+              _process(r.recognizedWords);
+            }
+          },
+        );
+      } else {
+        _snack('تأكد من صلاحية الميكروفون');
+      }
+    } else {
+      setState(() => _listening = false);
+      _speech.stop();
+    }
+  }
+
+  Widget _lockScreen() {
+    Widget kBtn(String l, {VoidCallback? tap, IconData? ic}) => InkWell(
+          onTap: tap ?? () => _pinTap(l),
+          borderRadius: BorderRadius.circular(36),
+          child: Container(
+            width: 68,
+            height: 68,
+            alignment: Alignment.center,
+            decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+            child: ic != null ? Icon(ic, color: kTeal) : Text(l, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+          ),
+        );
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const Icon(Icons.lock, size: 48, color: kTeal),
+              const SizedBox(height: 10),
+              const Text('دفتري محمي', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 16),
+              Directionality(
+                textDirection: TextDirection.ltr,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: List.generate(4, (i) => Container(width: 16, height: 16, margin: const EdgeInsets.symmetric(horizontal: 7), decoration: BoxDecoration(shape: BoxShape.circle, color: i < _typedPin.length ? kTeal : Colors.grey.shade300))),
+                ),
+              ),
+              if (_pinErr.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 10), child: Text(_pinErr, style: const TextStyle(color: Colors.red, fontSize: 12))),
+              const SizedBox(height: 20),
+              Directionality(
+                textDirection: TextDirection.ltr,
+                child: Column(children: [
+                  for (final row in const [['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9']])
+                    Padding(padding: const EdgeInsets.only(bottom: 12), child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [kBtn(row[0]), const SizedBox(width: 18), kBtn(row[1]), const SizedBox(width: 18), kBtn(row[2])])),
+                  Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                    kBtn('', ic: Icons.fingerprint, tap: _bioUnlock),
+                    const SizedBox(width: 18),
+                    kBtn('0'),
+                    const SizedBox(width: 18),
+                    kBtn('', ic: Icons.backspace, tap: () {
+                      if (_typedPin.isNotEmpty) setState(() => _typedPin = _typedPin.substring(0, _typedPin.length - 1));
+                    }),
+                  ]),
+                ]),
+              ),
+              if (_useBio && _bioOk) TextButton.icon(onPressed: _bioUnlock, icon: const Icon(Icons.fingerprint), label: const Text('فتح بالبصمة')),
+              if ((_recWord ?? '').trim().isNotEmpty) TextButton(onPressed: _forgotPin, child: const Text('نسيت الرمز؟')),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    if (_locked) return _lockScreen();
+
+    final dCurr = _isMaster ? _baseCurr : _curBox.currency;
+    final dBal = _isMaster ? _allBal : _curBox.balance;
+    final dInc = _isMaster ? _allInc : _curBox.totalIncome;
+    final dExp = _isMaster ? _allExp : _curBox.totalExpense;
+    final oCurr = dCurr == kUSD ? kSYP : kUSD;
+    final eq = conv(dBal, dCurr, oCurr, _rate);
+    final entries = _filtered;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: InkWell(
+          onTap: _rateDialog,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('دفتري', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            Text('1\$ = ${fmtN(_rate)} ل.س ✎', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: kTeal)),
+          ]),
+        ),
+        actions: [
+          if (_pin != null) IconButton(onPressed: () => setState(() => _locked = true), icon: const Icon(Icons.lock)),
+          IconButton(onPressed: _securitySheet, icon: const Icon(Icons.security, color: kTeal)),
+          IconButton(onPressed: _pdfSheet, icon: const Icon(Icons.picture_as_pdf, color: Color(0xFFD64545))),
+          PopupMenuButton<String>(
+            onSelected: (v) {
+              if (v == 'rate') _rateDialog();
+              if (v == 'tr') _transferDialog();
+              if (v == 'edit' && !_isMaster) _boxDialog(edit: _curBox);
+              if (v == 'del' && !_isMaster && _boxes.length > 1) {
+                setState(() {
+                  _boxes.removeAt(_boxIdx);
+                  _boxIdx = -1;
+                });
+                _saveData();
+              }
+            },
+            itemBuilder: (_) => [
+              const PopupMenuItem(value: 'rate', child: Text('تعديل سعر الصرف')),
+              const PopupMenuItem(value: 'tr', child: Text('تحويل بين الحسابات')),
+              if (!_isMaster) const PopupMenuItem(value: 'edit', child: Text('تعديل اسم وعملة الحساب')),
+              if (!_isMaster && _boxes.length > 1) const PopupMenuItem(value: 'del', child: Text('حذف الحساب', style: TextStyle(color: Colors.red))),
+            ],
+          ),
+        ],
+      ),
+      body: Column(children: [
+        SizedBox(
+          height: 52,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            itemCount: _boxes.length + 2,
+            separatorBuilder: (_, __) => const SizedBox(width: 8),
+            itemBuilder: (_, i) {
+              if (i == 0) {
+                return ChoiceChip(
+                    label: Text('الرئيسي (${fmtS(_allBal, _baseCurr)})'),
+                    selected: _isMaster,
+                    onSelected: (_) {
+                      setState(() {
+                        _boxIdx = -1;
+                        _filter = 0;
+                      });
+                      _saveData();
+                    });
+              }
+              if (i == _boxes.length + 1) return ActionChip(avatar: const Icon(Icons.add, size: 16), label: const Text('حساب جديد'), onPressed: () => _boxDialog());
+              final idx = i - 1, b = _boxes[idx];
+              return ChoiceChip(
+                  label: Text('${b.name} (${fmtS(b.balance, b.currency)})'),
+                  selected: _boxIdx == idx,
+                  onSelected: (_) {
+                    setState(() {
+                      _boxIdx = idx;
+                      _filter = 0;
+                    });
+                    _saveData();
+                  });
+            },
+          ),
+        ),
+        Container(
+          margin: const EdgeInsets.fromLTRB(14, 4, 14, 8),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(colors: dBal < 0 ? const [Color(0xFF8B1E24), Color(0xFFC53030)] : const [Color(0xFF0B4F54), Color(0xFF148277)]),
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+              Flexible(child: Text(_isMaster ? 'الصندوق الرئيسي' : _curBox.name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
+              InkWell(
+                onTap: () {
+                  if (_isMaster) {
+                    setState(() => _baseCurr = _baseCurr == kSYP ? kUSD : kSYP);
+                    _saveData();
+                  } else {
+                    _boxDialog(edit: _curBox);
+                  }
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(12)),
+                  child: Text(_isMaster ? 'تبديل لـ $oCurr ⇄' : 'العملة: $dCurr ✎', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+                ),
+              ),
+            ]),
+            const SizedBox(height: 6),
+            Directionality(textDirection: TextDirection.ltr, child: FittedBox(child: Text(fmtS(dBal, dCurr), style: const TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.bold)))),
+            Directionality(textDirection: TextDirection.ltr, child: Text('≈ ${fmtS(eq, oCurr)}', style: const TextStyle(color: Colors.white70, fontSize: 12))),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(child: Text('الدخل: ${fmtN(dInc)} $dCurr', style: const TextStyle(color: Color(0xFF9AE6B4), fontSize: 12, fontWeight: FontWeight.bold))),
+              Expanded(child: Text('المصاريف: ${fmtN(dExp)} $dCurr', style: const TextStyle(color: Color(0xFFFEB2B2), fontSize: 12, fontWeight: FontWeight.bold))),
+            ]),
+            const SizedBox(height: 10),
+            Row(children: [
+              for (final a in [(Icons.swap_horiz, 'تحويل', () => _transferDialog()), (Icons.bookmark_add, 'حفظ', _snapDialog), (Icons.compare_arrows, 'مقارنة (${_snaps.length})', _compareSheet), (Icons.picture_as_pdf, 'PDF', _pdfSheet)])
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 3),
+                    child: InkWell(
+                      onTap: a.$3,
+                      borderRadius: BorderRadius.circular(10),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(vertical: 7),
+                        decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(10)),
+                        child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                          Icon(a.$1, color: Colors.white, size: 14),
+                          const SizedBox(width: 3),
+                          Flexible(child: Text(a.$2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold))),
+                        ]),
+                      ),
+                    ),
+                  ),
+                ),
+            ]),
+          ]),
+        ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Row(children: [
+            for (final f in [(0, 'الكل'), (1, 'الدخل'), (2, 'المصاريف'), (3, 'التحويلات')])
+              Padding(padding: const EdgeInsets.only(left: 6), child: ChoiceChip(label: Text(f.$2), selected: _filter == f.$1, onSelected: (_) => setState(() => _filter = f.$1))),
+          ]),
+        ),
+        Expanded(
+          child: entries.isEmpty
+              ? const Center(child: Text('لا توجد عمليات بعد'))
+              : ListView.separated(
+                  padding: const EdgeInsets.all(14),
+                  itemCount: entries.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 8),
+                  itemBuilder: (_, i) {
+                    final b = entries[i].box, it = entries[i].item;
+                    final col = it.isTransfer ? const Color(0xFF2B6CB0) : (it.isIncome ? const Color(0xFF1B8A5A) : const Color(0xFFD64545));
+                    final hasN = (it.note ?? '').trim().isNotEmpty;
+                    final hasR = it.receiptPath != null && File(it.receiptPath!).existsSync();
+                    return Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14)),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Row(children: [
+                          Icon(it.isTransfer ? Icons.swap_horiz : (it.isIncome ? Icons.arrow_downward : Icons.arrow_upward), color: col),
+                          const SizedBox(width: 8),
+                          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(it.title, style: const TextStyle(fontWeight: FontWeight.bold)), Text('${b.name} (${b.currency}) • ${fmtDT(it.date)}', style: const TextStyle(fontSize: 11, color: Colors.grey))])),
+                          Directionality(textDirection: TextDirection.ltr, child: Text('${it.isIncome ? '+' : '-'}${fmtN(it.amount)} ${b.currency}', style: TextStyle(fontWeight: FontWeight.bold, color: col))),
+                          IconButton(icon: const Icon(Icons.delete_outline, size: 19, color: Colors.grey), onPressed: () => _delTx(b, it)),
+                        ]),
+                        if (hasN) Padding(padding: const EdgeInsets.only(top: 4), child: Text('📝 ${it.note}', style: const TextStyle(fontSize: 12, color: Color(0xFF744210)))),
+                        Row(children: [
+                          Expanded(child: TextButton.icon(onPressed: () => _noteDialog(it), icon: const Icon(Icons.note_alt, size: 15), label: Text(hasN ? 'تعديل ملاحظة' : 'ملاحظة', style: const TextStyle(fontSize: 12)))),
+                          Expanded(child: TextButton.icon(onPressed: () => _receiptTap(it), icon: Icon(hasR ? Icons.receipt_long : Icons.camera_alt, size: 15), label: Text(hasR ? 'عرض الإيصال' : 'إيصال', style: const TextStyle(fontSize: 12)))),
+                        ]),
+                      ]),
+                    );
+                  },
+                ),
+        ),
+        Container(
+          color: Colors.white,
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+          child: SafeArea(
+            top: false,
+            child: Row(children: [
+              Expanded(child: TextField(controller: _ctrl, onSubmitted: _process, decoration: fieldDec(_isMaster ? 'سجّل عملية أو تحويل...' : 'سجّل في ${_curBox.name} (${_curBox.currency})'))),
+              const SizedBox(width: 6),
+              IconButton.filledTonal(onPressed: () => _process(_ctrl.text), icon: const Icon(Icons.send)),
+              const SizedBox(width: 6),
+              IconButton.filled(style: IconButton.styleFrom(backgroundColor: _listening ? Colors.red : kTeal), onPressed: _toggleMic, icon: Icon(_listening ? Icons.stop : Icons.mic)),
+            ]),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+// END
