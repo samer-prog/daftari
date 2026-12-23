@@ -38,14 +38,14 @@ jobs:
         with:
           channel: 'stable'
           cache: true
-      - name: Generate Android files, Biometrics, and Home Widget
+      - name: Generate Android files with Mic, Biometric and 1x1 Home Widget
         run: |
           flutter create --platforms=android .
           python3 - << 'EOF'
-          import glob, os, re, textwrap
+          import glob, os, re
 
-          manifest_path = "android/app/src/main/AndroidManifest.xml"
-          with open(manifest_path, "r", encoding="utf-8") as f:
+          mpath = "android/app/src/main/AndroidManifest.xml"
+          with open(mpath, "r", encoding="utf-8") as f:
               c = f.read()
 
           perms = (
@@ -64,296 +64,224 @@ jobs:
               else:
                   c = c.replace("</manifest>", "    <queries>\n" + intent + "    </queries>\n</manifest>", 1)
 
-          receiver = textwrap.dedent('''\
-                  <receiver
-                      android:name=".DaftariWidgetProvider"
-                      android:label="دفتري"
-                      android:exported="true">
-                      <intent-filter>
-                          <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                      </intent-filter>
-                      <meta-data
-                          android:name="android.appwidget.provider"
-                          android:resource="@xml/daftari_widget_info" />
-                  </receiver>
-          ''')
+          receiver = (
+              '        <receiver\n'
+              '            android:name=".DaftariWidgetProvider"\n'
+              '            android:exported="true"\n'
+              '            android:label="دفتري صوتي">\n'
+              '            <intent-filter>\n'
+              '                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />\n'
+              '            </intent-filter>\n'
+              '            <meta-data\n'
+              '                android:name="android.appwidget.provider"\n'
+              '                android:resource="@xml/daftari_widget_info" />\n'
+              '        </receiver>\n'
+          )
           if "DaftariWidgetProvider" not in c:
               c = c.replace("</application>", receiver + "    </application>", 1)
 
-          with open(manifest_path, "w", encoding="utf-8") as f:
+          with open(mpath, "w", encoding="utf-8") as f:
               f.write(c)
 
-          res_dir = "android/app/src/main/res"
+          res_base = "android/app/src/main/res"
           for sub in ("drawable", "layout", "xml"):
-              os.makedirs(os.path.join(res_dir, sub), exist_ok=True)
+              os.makedirs(os.path.join(res_base, sub), exist_ok=True)
 
-          def write_res(rel, content):
-              with open(os.path.join(res_dir, rel), "w", encoding="utf-8") as f:
-                  f.write(textwrap.dedent(content).lstrip())
-
-          write_res("drawable/widget_bg.xml", '''
-              <?xml version="1.0" encoding="utf-8"?>
-              <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-                  <gradient android:startColor="#0B4F54" android:endColor="#148277" android:angle="135"/>
-                  <corners android:radius="20dp"/>
-              </shape>
-          ''')
-
-          write_res("drawable/widget_bg_neg.xml", '''
-              <?xml version="1.0" encoding="utf-8"?>
-              <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-                  <gradient android:startColor="#8B1E24" android:endColor="#C53030" android:angle="135"/>
-                  <corners android:radius="20dp"/>
-              </shape>
-          ''')
-
-          write_res("drawable/widget_btn_bg.xml", '''
-              <?xml version="1.0" encoding="utf-8"?>
-              <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-                  <solid android:color="#33FFFFFF"/>
-                  <corners android:radius="14dp"/>
-              </shape>
-          ''')
-
-          write_res("layout/daftari_widget.xml", '''
-              <?xml version="1.0" encoding="utf-8"?>
-              <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-                  android:id="@+id/widget_root"
-                  android:layout_width="match_parent"
-                  android:layout_height="match_parent"
-                  android:orientation="vertical"
-                  android:padding="14dp"
-                  android:background="@drawable/widget_bg"
-                  android:layoutDirection="rtl">
-
-                  <LinearLayout
+          files = {
+              "drawable/daftari_badge_bg.xml": '''<?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+              <solid android:color="#0F6E6E" />
+              <stroke android:width="1.5dp" android:color="#FFFFFF" />
+          </shape>''',
+              "drawable/ic_daftari_mic.xml": '''<?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="14dp" android:height="14dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFF"
+                  android:pathData="M12,14c1.66,0 3,-1.34 3,-3V5c0,-1.66 -1.34,-3 -3,-3S9,3.34 9,5v6c0,1.66 1.34,3 3,3zM17.3,11c0,3 -2.54,5.1 -5.3,5.1S6.7,14 6.7,11H5c0,3.41 2.72,6.23 6,6.72V21h2v-3.28c3.28,-0.49 6,-3.31 6,-6.72h-1.7z" />
+          </vector>''',
+              "xml/daftari_widget_info.xml": '''<?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:minWidth="40dp"
+              android:minHeight="40dp"
+              android:targetCellWidth="1"
+              android:targetCellHeight="1"
+              android:updatePeriodMillis="0"
+              android:initialLayout="@layout/daftari_widget"
+              android:resizeMode="none"
+              android:widgetCategory="home_screen" />''',
+              "layout/daftari_widget.xml": '''<?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/widget_root"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:gravity="center"
+              android:orientation="vertical"
+              android:padding="2dp">
+              <FrameLayout
+                  android:layout_width="54dp"
+                  android:layout_height="54dp">
+                  <ImageView
                       android:layout_width="match_parent"
-                      android:layout_height="wrap_content"
-                      android:orientation="horizontal"
-                      android:gravity="center_vertical">
+                      android:layout_height="match_parent"
+                      android:contentDescription="دفتري"
+                      android:scaleType="fitCenter"
+                      android:src="@mipmap/ic_launcher" />
+                  <ImageView
+                      android:layout_width="22dp"
+                      android:layout_height="22dp"
+                      android:layout_gravity="bottom|end"
+                      android:background="@drawable/daftari_badge_bg"
+                      android:contentDescription="صوت"
+                      android:padding="4dp"
+                      android:src="@drawable/ic_daftari_mic" />
+              </FrameLayout>
+              <TextView
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:ellipsize="end"
+                  android:maxLines="1"
+                  android:paddingTop="2dp"
+                  android:shadowColor="#B3000000"
+                  android:shadowDx="0"
+                  android:shadowDy="1"
+                  android:shadowRadius="2"
+                  android:text="دفتري"
+                  android:textColor="#FFFFFF"
+                  android:textSize="11sp" />
+          </LinearLayout>''',
+          }
+          for rel, body in files.items():
+              with open(os.path.join(res_base, rel), "w", encoding="utf-8") as f:
+                  f.write(body.strip() + "\n")
 
-                      <TextView
-                          android:id="@+id/tv_title"
-                          android:layout_width="0dp"
-                          android:layout_height="wrap_content"
-                          android:layout_weight="1"
-                          android:text="دفتري — المحصلة"
-                          android:textColor="#E2F5F3"
-                          android:textSize="13sp"
-                          android:textStyle="bold"
-                          android:maxLines="1"/>
-
-                      <TextView
-                          android:id="@+id/tv_rate"
-                          android:layout_width="wrap_content"
-                          android:layout_height="wrap_content"
-                          android:text="1$ = 150 ل.س"
-                          android:textColor="#FFFFFF"
-                          android:textSize="11sp"
-                          android:paddingLeft="8dp"
-                          android:paddingRight="8dp"
-                          android:paddingTop="3dp"
-                          android:paddingBottom="3dp"
-                          android:background="@drawable/widget_btn_bg"/>
-                  </LinearLayout>
-
-                  <TextView
-                      android:id="@+id/tv_balance"
-                      android:layout_width="match_parent"
-                      android:layout_height="wrap_content"
-                      android:layout_marginTop="6dp"
-                      android:text="0 SYP"
-                      android:textColor="#FFFFFF"
-                      android:textSize="24sp"
-                      android:textStyle="bold"
-                      android:textDirection="ltr"
-                      android:gravity="right"
-                      android:maxLines="1"/>
-
-                  <TextView
-                      android:id="@+id/tv_equiv"
-                      android:layout_width="match_parent"
-                      android:layout_height="wrap_content"
-                      android:text="≈ 0 USD"
-                      android:textColor="#CCFFFFFF"
-                      android:textSize="12sp"
-                      android:textDirection="ltr"
-                      android:gravity="right"
-                      android:maxLines="1"/>
-
-                  <TextView
-                      android:id="@+id/btn_mic"
-                      android:layout_width="match_parent"
-                      android:layout_height="38dp"
-                      android:layout_marginTop="10dp"
-                      android:text="🎤 تسجيل عملية بالصوت"
-                      android:textColor="#FFFFFF"
-                      android:textSize="13sp"
-                      android:textStyle="bold"
-                      android:gravity="center"
-                      android:background="@drawable/widget_btn_bg"/>
-              </LinearLayout>
-          ''')
-
-          write_res("xml/daftari_widget_info.xml", '''
-              <?xml version="1.0" encoding="utf-8"?>
-              <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-                  android:minWidth="250dp"
-                  android:minHeight="110dp"
-                  android:targetCellWidth="4"
-                  android:targetCellHeight="2"
-                  android:updatePeriodMillis="1800000"
-                  android:initialLayout="@layout/daftari_widget"
-                  android:resizeMode="horizontal|vertical"
-                  android:widgetCategory="home_screen" />
-          ''')
-
-          for kt in glob.glob("android/app/src/main/kotlin/**/MainActivity.kt", recursive=True):
+          kt_files = glob.glob("android/app/src/main/kotlin/**/MainActivity.kt", recursive=True)
+          for kt in kt_files:
               with open(kt, "r", encoding="utf-8") as f:
-                  kc = f.read()
-              m = re.search(r"^\s*package\s+([^\s]+)", kc, re.M)
+                  orig = f.read()
+              m = re.search(r"^package\s+([\w.]+)", orig, re.M)
               pkg = m.group(1) if m else "com.example.daftari"
-              kt_dir = os.path.dirname(kt)
+              kdir = os.path.dirname(kt)
 
-              main_kt = textwrap.dedent(f'''
-                  package {pkg}
+              main_kt = f'''package {pkg}
 
-                  import android.appwidget.AppWidgetManager
-                  import android.content.ComponentName
-                  import android.content.Context
-                  import android.content.Intent
-                  import android.os.Bundle
-                  import io.flutter.embedding.android.FlutterFragmentActivity
-                  import io.flutter.embedding.engine.FlutterEngine
-                  import io.flutter.plugin.common.MethodChannel
+          import android.appwidget.AppWidgetManager
+          import android.content.ComponentName
+          import android.content.Intent
+          import android.os.Build
+          import android.os.Bundle
+          import io.flutter.embedding.android.FlutterFragmentActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
 
-                  class MainActivity : FlutterFragmentActivity() {{
-                      private val channelName = "daftari/widget"
-                      private var widgetChannel: MethodChannel? = null
-                      private var pendingOpenMic = false
+          class MainActivity : FlutterFragmentActivity() {{
+              private var widgetChannel: MethodChannel? = null
+              private var pendingAction: String? = null
 
-                      override fun onCreate(savedInstanceState: Bundle?) {{
-                          super.onCreate(savedInstanceState)
-                          if (intent?.getBooleanExtra("open_mic", false) == true) {{
-                              pendingOpenMic = true
-                          }}
+              override fun onCreate(savedInstanceState: Bundle?) {{
+                  super.onCreate(savedInstanceState)
+                  handleIntent(intent, false)
+              }}
+
+              override fun onNewIntent(intent: Intent) {{
+                  super.onNewIntent(intent)
+                  setIntent(intent)
+                  handleIntent(intent, true)
+              }}
+
+              private fun handleIntent(intent: Intent?, notifyNow: Boolean) {{
+                  if (intent?.getStringExtra("launch_action") == "voice") {{
+                      if (notifyNow && widgetChannel != null) {{
+                          widgetChannel?.invokeMethod("triggerVoice", null)
+                      }} else {{
+                          pendingAction = "voice"
                       }}
+                  }}
+              }}
 
-                      override fun onNewIntent(intent: Intent) {{
-                          super.onNewIntent(intent)
-                          setIntent(intent)
-                          if (intent.getBooleanExtra("open_mic", false)) {{
-                              if (widgetChannel != null) {{
-                                  widgetChannel?.invokeMethod("openMic", null)
-                              }} else {{
-                                  pendingOpenMic = true
-                              }}
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
+                  super.configureFlutterEngine(flutterEngine)
+                  widgetChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "daftari/widget")
+                  widgetChannel?.setMethodCallHandler {{ call, result ->
+                      when (call.method) {{
+                          "updateWidget" -> {{
+                              DaftariWidgetProvider.updateAllWidgets(this)
+                              result.success(true)
                           }}
-                      }}
-
-                      override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
-                          super.configureFlutterEngine(flutterEngine)
-                          widgetChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
-                          widgetChannel?.setMethodCallHandler {{ call, result ->
-                              when (call.method) {{
-                                  "updateWidget" -> {{
-                                      val balance = call.argument<String>("balance") ?: "0 SYP"
-                                      val equiv = call.argument<String>("equiv") ?: ""
-                                      val rate = call.argument<String>("rate") ?: "1 USD = 150 SYP"
-                                      val isNeg = call.argument<Boolean>("isNeg") ?: false
-                                      val prefs = getSharedPreferences("daftari_widget_prefs", Context.MODE_PRIVATE)
-                                      prefs.edit()
-                                          .putString("balance", balance)
-                                          .putString("equiv", equiv)
-                                          .putString("rate", rate)
-                                          .putBoolean("isNeg", isNeg)
-                                          .apply()
-                                      val mgr = AppWidgetManager.getInstance(this)
-                                      val ids = mgr.getAppWidgetIds(ComponentName(this, DaftariWidgetProvider::class.java))
-                                      for (id in ids) {{
-                                          DaftariWidgetProvider.updateAppWidget(this, mgr, id)
-                                      }}
+                          "consumeLaunchAction" -> {{
+                              val act = pendingAction
+                              pendingAction = null
+                              result.success(act)
+                          }}
+                          "pinWidget" -> {{
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                                  val mgr = AppWidgetManager.getInstance(this)
+                                  val provider = ComponentName(this, DaftariWidgetProvider::class.java)
+                                  if (mgr.isRequestPinAppWidgetSupported) {{
+                                      mgr.requestPinAppWidget(provider, null, null)
                                       result.success(true)
+                                  }} else {{
+                                      result.success(false)
                                   }}
-                                  "consumeOpenMic" -> {{
-                                      val shouldOpen = pendingOpenMic
-                                      pendingOpenMic = false
-                                      result.success(shouldOpen)
-                                  }}
-                                  else -> result.notImplemented()
-                              }}
-                          }}
-                      }}
-                  }}
-              ''').lstrip()
-
-              provider_kt = textwrap.dedent(f'''
-                  package {pkg}
-
-                  import android.app.PendingIntent
-                  import android.appwidget.AppWidgetManager
-                  import android.appwidget.AppWidgetProvider
-                  import android.content.Context
-                  import android.content.Intent
-                  import android.os.Build
-                  import android.widget.RemoteViews
-
-                  class DaftariWidgetProvider : AppWidgetProvider() {{
-                      override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {{
-                          for (appWidgetId in appWidgetIds) {{
-                              updateAppWidget(context, appWidgetManager, appWidgetId)
-                          }}
-                      }}
-
-                      companion object {{
-                          fun updateAppWidget(context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int) {{
-                              val prefs = context.getSharedPreferences("daftari_widget_prefs", Context.MODE_PRIVATE)
-                              val balance = prefs.getString("balance", "0 SYP") ?: "0 SYP"
-                              val equiv = prefs.getString("equiv", "≈ 0 USD") ?: ""
-                              val rate = prefs.getString("rate", "1 USD = 150 SYP") ?: ""
-                              val isNeg = prefs.getBoolean("isNeg", false)
-
-                              val views = RemoteViews(context.packageName, R.layout.daftari_widget)
-                              views.setTextViewText(R.id.tv_balance, balance)
-                              views.setTextViewText(R.id.tv_equiv, equiv)
-                              views.setTextViewText(R.id.tv_rate, rate)
-                              views.setInt(
-                                  R.id.widget_root,
-                                  "setBackgroundResource",
-                                  if (isNeg) R.drawable.widget_bg_neg else R.drawable.widget_bg
-                              )
-
-                              val flags = if (Build.VERSION.SDK_INT >= 23) {{
-                                  PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                               }} else {{
-                                  PendingIntent.FLAG_UPDATE_CURRENT
+                                  result.success(false)
                               }}
-
-                              val openIntent = Intent(context, MainActivity::class.java).apply {{
-                                  action = "com.daftari.OPEN_APP"
-                                  addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                              }}
-                              val openPi = PendingIntent.getActivity(context, 100, openIntent, flags)
-                              views.setOnClickPendingIntent(R.id.widget_root, openPi)
-
-                              val micIntent = Intent(context, MainActivity::class.java).apply {{
-                                  action = "com.daftari.OPEN_MIC"
-                                  putExtra("open_mic", true)
-                                  addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                              }}
-                              val micPi = PendingIntent.getActivity(context, 101, micIntent, flags)
-                              views.setOnClickPendingIntent(R.id.btn_mic, micPi)
-
-                              appWidgetManager.updateAppWidget(appWidgetId, views)
                           }}
+                          else -> result.notImplemented()
                       }}
                   }}
-              ''').lstrip()
+              }}
+          }}
+          '''
+
+              prov_kt = f'''package {pkg}
+
+          import android.app.PendingIntent
+          import android.appwidget.AppWidgetManager
+          import android.appwidget.AppWidgetProvider
+          import android.content.ComponentName
+          import android.content.Context
+          import android.content.Intent
+          import android.widget.RemoteViews
+
+          class DaftariWidgetProvider : AppWidgetProvider() {{
+              override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {{
+                  for (id in appWidgetIds) {{
+                      updateAppWidget(context, appWidgetManager, id)
+                  }}
+              }}
+
+              companion object {{
+                  fun updateAllWidgets(context: Context) {{
+                      val mgr = AppWidgetManager.getInstance(context)
+                      val ids = mgr.getAppWidgetIds(ComponentName(context, DaftariWidgetProvider::class.java))
+                      for (id in ids) {{
+                          updateAppWidget(context, mgr, id)
+                      }}
+                  }}
+
+                  fun updateAppWidget(context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int) {{
+                      val views = RemoteViews(context.packageName, R.layout.daftari_widget)
+                      val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                      val voiceIntent = Intent(context, MainActivity::class.java).apply {{
+                          action = "daftari.action.VOICE"
+                          putExtra("launch_action", "voice")
+                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                      }}
+                      views.setOnClickPendingIntent(
+                          R.id.widget_root,
+                          PendingIntent.getActivity(context, 2002, voiceIntent, flags)
+                      )
+                      appWidgetManager.updateAppWidget(appWidgetId, views)
+                  }}
+              }}
+          }}
+          '''
 
               with open(kt, "w", encoding="utf-8") as f:
                   f.write(main_kt)
-              with open(os.path.join(kt_dir, "DaftariWidgetProvider.kt"), "w", encoding="utf-8") as f:
-                  f.write(provider_kt)
+              with open(os.path.join(kdir, "DaftariWidgetProvider.kt"), "w", encoding="utf-8") as f:
+                  f.write(prov_kt)
           EOF
       - name: Build APK
         run: |
