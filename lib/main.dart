@@ -1,4 +1,6 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 void main() {
@@ -44,6 +46,8 @@ class TransactionItem {
   final double amount;
   final bool isIncome;
   final DateTime date;
+  String? note;
+  String? receiptPath;
 
   TransactionItem({
     required this.id,
@@ -51,6 +55,8 @@ class TransactionItem {
     required this.amount,
     required this.isIncome,
     required this.date,
+    this.note,
+    this.receiptPath,
   });
 }
 
@@ -80,6 +86,7 @@ class AccountingHomePage extends StatefulWidget {
 class _AccountingHomePageState extends State<AccountingHomePage> {
   final TextEditingController _controller = TextEditingController();
   final stt.SpeechToText _speech = stt.SpeechToText();
+  final ImagePicker _picker = ImagePicker();
 
   final List<CashBox> _boxes = [
     CashBox(name: 'الصندوق الرئيسي'),
@@ -130,19 +137,23 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     return result;
   }
 
+  void _showSnack(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        content: Text(message),
+      ),
+    );
+  }
+
   void _processCommand(String rawText) {
     final text = _normalizeArabicNumbers(rawText.trim());
     if (text.isEmpty) return;
 
     final match = RegExp(r'\d+(\.\d+)?').firstMatch(text);
     if (match == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          content: const Text('لم أجد رقماً في الأمر. مثال: صرفت 5000 خبز'),
-        ),
-      );
+      _showSnack('لم أجد رقماً في الأمر. مثال: صرفت 5000 خبز');
       return;
     }
 
@@ -207,6 +218,243 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     );
   }
 
+  Future<void> _showNoteDialog(TransactionItem item) async {
+    final noteController = TextEditingController(text: item.note ?? '');
+    await showDialog(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('ملاحظة العملية'),
+        content: TextField(
+          controller: noteController,
+          autofocus: true,
+          maxLines: 3,
+          decoration: InputDecoration(
+            hintText: 'اكتب تفاصيل أو ملاحظة إضافية...',
+            filled: true,
+            fillColor: const Color(0xFFF4F6F9),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide: BorderSide.none,
+            ),
+          ),
+        ),
+        actions: [
+          if ((item.note ?? '').isNotEmpty)
+            TextButton(
+              onPressed: () {
+                setState(() => item.note = null);
+                Navigator.pop(dialogContext);
+              },
+              child: Text(
+                'مسح',
+                style: TextStyle(color: Colors.red.shade600),
+              ),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final text = noteController.text.trim();
+              setState(() {
+                item.note = text.isEmpty ? null : text;
+              });
+              Navigator.pop(dialogContext);
+            },
+            child: const Text('حفظ'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _pickReceipt(TransactionItem item, ImageSource source) async {
+    try {
+      final XFile? picked = await _picker.pickImage(
+        source: source,
+        imageQuality: 80,
+      );
+      if (picked != null && mounted) {
+        setState(() {
+          item.receiptPath = picked.path;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        _showSnack('تعذّر فتح الكاميرا أو المعرض، تأكد من الأذونات');
+      }
+    }
+  }
+
+  Future<void> _showReceiptOptions(TransactionItem item) async {
+    await showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 40,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 12),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade300,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+              const Text(
+                'إرفاق إيصال العملية',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFF1A2530),
+                ),
+              ),
+              const SizedBox(height: 8),
+              ListTile(
+                leading: Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0F6E6E).withAlpha(25),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Icon(
+                    Icons.camera_alt_rounded,
+                    color: Color(0xFF0F6E6E),
+                  ),
+                ),
+                title: const Text('تصوير الإيصال بالكاميرا'),
+                subtitle: const Text('التقاط صورة جديدة الآن'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _pickReceipt(item, ImageSource.camera);
+                },
+              ),
+              ListTile(
+                leading: Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0F6E6E).withAlpha(25),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Icon(
+                    Icons.photo_library_rounded,
+                    color: Color(0xFF0F6E6E),
+                  ),
+                ),
+                title: const Text('اختيار صورة من المعرض'),
+                subtitle: const Text('إرفاق صورة إيصال محفوظة سابقاً'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _pickReceipt(item, ImageSource.gallery);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showReceiptPreview(TransactionItem item) async {
+    final path = item.receiptPath;
+    if (path == null || !File(path).existsSync()) {
+      _showReceiptOptions(item);
+      return;
+    }
+
+    await showDialog(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        insetPadding: const EdgeInsets.all(16),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              color: const Color(0xFF0F6E6E),
+              child: Row(
+                children: [
+                  const Icon(Icons.receipt_long_rounded,
+                      color: Colors.white, size: 20),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      item.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.close_rounded, color: Colors.white),
+                    onPressed: () => Navigator.pop(dialogContext),
+                  ),
+                ],
+              ),
+            ),
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(context).size.height * 0.6,
+              ),
+              child: Container(
+                color: Colors.black,
+                width: double.infinity,
+                child: InteractiveViewer(
+                  child: Image.file(
+                    File(path),
+                    fit: BoxFit.contain,
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  TextButton.icon(
+                    onPressed: () {
+                      Navigator.pop(dialogContext);
+                      _showReceiptOptions(item);
+                    },
+                    icon: const Icon(Icons.camera_alt_outlined),
+                    label: const Text('تغيير الصورة'),
+                  ),
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.red.shade600,
+                    ),
+                    onPressed: () {
+                      setState(() => item.receiptPath = null);
+                      Navigator.pop(dialogContext);
+                    },
+                    icon: const Icon(Icons.delete_outline_rounded),
+                    label: const Text('حذف الإيصال'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _toggleListening() async {
     if (!_isListening) {
       final available = await _speech.initialize(
@@ -236,14 +484,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
         );
       } else {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            behavior: SnackBarBehavior.floating,
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            content: const Text('تأكد من إعطاء إذن الميكروفون للتطبيق'),
-          ),
-        );
+        _showSnack('تأكد من إعطاء إذن الميكروفون للتطبيق');
       }
     } else {
       setState(() => _isListening = false);
@@ -255,7 +496,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     final nameController = TextEditingController();
     await showDialog(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: const Text('إضافة صندوق جديد'),
         content: TextField(
@@ -273,7 +514,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.pop(dialogContext),
             child: const Text('إلغاء'),
           ),
           FilledButton(
@@ -285,7 +526,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                   _selectedBoxIndex = _boxes.length - 1;
                   _selectedFilter = 0;
                 });
-                Navigator.pop(context);
+                Navigator.pop(dialogContext);
               }
             },
             child: const Text('إضافة'),
@@ -299,7 +540,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     final nameController = TextEditingController(text: _currentBox.name);
     await showDialog(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: const Text('تغيير اسم الصندوق'),
         content: TextField(
@@ -316,7 +557,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.pop(dialogContext),
             child: const Text('إلغاء'),
           ),
           FilledButton(
@@ -326,7 +567,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                 setState(() {
                   _currentBox.name = name;
                 });
-                Navigator.pop(context);
+                Navigator.pop(dialogContext);
               }
             },
             child: const Text('حفظ'),
@@ -340,13 +581,13 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     if (_boxes.length <= 1) return;
     await showDialog(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: const Text('حذف الصندوق'),
         content: Text('هل تريد حذف "${_currentBox.name}" مع جميع عملياته؟'),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.pop(dialogContext),
             child: const Text('إلغاء'),
           ),
           FilledButton(
@@ -359,7 +600,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                 }
                 _selectedFilter = 0;
               });
-              Navigator.pop(context);
+              Navigator.pop(dialogContext);
             },
             child: const Text('حذف'),
           ),
@@ -755,12 +996,16 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                 : ListView.separated(
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
                     itemCount: filtered.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    separatorBuilder: (_, __) => const SizedBox(height: 10),
                     itemBuilder: (context, index) {
                       final item = filtered[index];
                       final color = item.isIncome
                           ? const Color(0xFF1B8A5A)
                           : const Color(0xFFD64545);
+                      final hasNote =
+                          item.note != null && item.note!.trim().isNotEmpty;
+                      final hasReceipt = item.receiptPath != null &&
+                          File(item.receiptPath!).existsSync();
 
                       return Dismissible(
                         key: ValueKey(item.id),
@@ -779,8 +1024,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                           ),
                         ),
                         child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 14, vertical: 12),
+                          padding: const EdgeInsets.all(14),
                           decoration: BoxDecoration(
                             color: Colors.white,
                             borderRadius: BorderRadius.circular(18),
@@ -792,91 +1036,203 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                               ),
                             ],
                           ),
-                          child: Row(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Container(
-                                width: 44,
-                                height: 44,
-                                decoration: BoxDecoration(
-                                  color: color.withAlpha(24),
-                                  borderRadius: BorderRadius.circular(14),
-                                ),
-                                child: Icon(
-                                  item.isIncome
-                                      ? Icons.arrow_downward_rounded
-                                      : Icons.arrow_upward_rounded,
-                                  color: color,
-                                  size: 22,
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      item.title,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w600,
-                                        fontSize: 14,
-                                        color: Color(0xFF1A2530),
-                                      ),
+                              Row(
+                                children: [
+                                  Container(
+                                    width: 44,
+                                    height: 44,
+                                    decoration: BoxDecoration(
+                                      color: color.withAlpha(24),
+                                      borderRadius: BorderRadius.circular(14),
                                     ),
-                                    const SizedBox(height: 4),
-                                    Row(
+                                    child: Icon(
+                                      item.isIncome
+                                          ? Icons.arrow_downward_rounded
+                                          : Icons.arrow_upward_rounded,
+                                      color: color,
+                                      size: 22,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
                                       children: [
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                              horizontal: 6, vertical: 1),
-                                          decoration: BoxDecoration(
-                                            color: color.withAlpha(20),
-                                            borderRadius:
-                                                BorderRadius.circular(6),
-                                          ),
-                                          child: Text(
-                                            item.isIncome ? 'دخل' : 'مصروف',
-                                            style: TextStyle(
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.w600,
-                                              color: color,
-                                            ),
+                                        Text(
+                                          item.title,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w600,
+                                            fontSize: 14,
+                                            color: Color(0xFF1A2530),
                                           ),
                                         ),
-                                        const SizedBox(width: 8),
-                                        Text(
-                                          _formatDateTime(item.date),
-                                          style: const TextStyle(
-                                            fontSize: 11,
-                                            color: Color(0xFF8A98A8),
-                                          ),
+                                        const SizedBox(height: 4),
+                                        Row(
+                                          children: [
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                      horizontal: 6,
+                                                      vertical: 1),
+                                              decoration: BoxDecoration(
+                                                color: color.withAlpha(20),
+                                                borderRadius:
+                                                    BorderRadius.circular(6),
+                                              ),
+                                              child: Text(
+                                                item.isIncome ? 'دخل' : 'مصروف',
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: color,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Text(
+                                              _formatDateTime(item.date),
+                                              style: const TextStyle(
+                                                fontSize: 11,
+                                                color: Color(0xFF8A98A8),
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                       ],
                                     ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Directionality(
+                                    textDirection: TextDirection.ltr,
+                                    child: Text(
+                                      '${item.isIncome ? '+' : '-'}${_formatAmount(item.amount)}',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 15,
+                                        color: color,
+                                      ),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    icon: const Icon(
+                                      Icons.delete_outline_rounded,
+                                      size: 20,
+                                      color: Color(0xFF9AA7B5),
+                                    ),
+                                    onPressed: () => _deleteTransaction(item),
+                                  ),
+                                ],
+                              ),
+
+                              // عرض الملاحظة أو صورة الإيصال المصغّرة إن وُجدت
+                              if (hasNote || hasReceipt) ...[
+                                const SizedBox(height: 10),
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    if (hasNote)
+                                      Expanded(
+                                        child: InkWell(
+                                          onTap: () => _showNoteDialog(item),
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 10, vertical: 8),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFFFFF8E6),
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                              border: Border.all(
+                                                color: const Color(0xFFFFE099),
+                                              ),
+                                            ),
+                                            child: Row(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                const Icon(
+                                                  Icons.sticky_note_2_outlined,
+                                                  size: 16,
+                                                  color: Color(0xFFB7791F),
+                                                ),
+                                                const SizedBox(width: 6),
+                                                Expanded(
+                                                  child: Text(
+                                                    item.note!,
+                                                    style: const TextStyle(
+                                                      fontSize: 12,
+                                                      color: Color(0xFF5A4318),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    if (hasNote && hasReceipt)
+                                      const SizedBox(width: 8),
+                                    if (hasReceipt)
+                                      GestureDetector(
+                                        onTap: () => _showReceiptPreview(item),
+                                        child: ClipRRect(
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                          child: Image.file(
+                                            File(item.receiptPath!),
+                                            width: 48,
+                                            height: 48,
+                                            fit: BoxFit.cover,
+                                          ),
+                                        ),
+                                      ),
                                   ],
                                 ),
-                              ),
-                              const SizedBox(width: 8),
-                              Directionality(
-                                textDirection: TextDirection.ltr,
-                                child: Text(
-                                  '${item.isIncome ? '+' : '-'}${_formatAmount(item.amount)}',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 15,
-                                    color: color,
+                              ],
+
+                              const SizedBox(height: 10),
+                              const Divider(height: 1, color: Color(0xFFF0F2F5)),
+                              const SizedBox(height: 8),
+
+                              // أزرار الملاحظة وتصوير الإيصال بجانب كل دفعة
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _buildItemAction(
+                                      icon: hasNote
+                                          ? Icons.sticky_note_2_rounded
+                                          : Icons.note_add_outlined,
+                                      label: hasNote
+                                          ? 'تعديل الملاحظة'
+                                          : 'إضافة ملاحظة',
+                                      isActive: hasNote,
+                                      onTap: () => _showNoteDialog(item),
+                                    ),
                                   ),
-                                ),
-                              ),
-                              IconButton(
-                                visualDensity: VisualDensity.compact,
-                                icon: const Icon(
-                                  Icons.delete_outline_rounded,
-                                  size: 20,
-                                  color: Color(0xFF9AA7B5),
-                                ),
-                                onPressed: () => _deleteTransaction(item),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: _buildItemAction(
+                                      icon: hasReceipt
+                                          ? Icons.receipt_long_rounded
+                                          : Icons.camera_alt_outlined,
+                                      label: hasReceipt
+                                          ? 'عرض الإيصال'
+                                          : 'تصوير إيصال',
+                                      isActive: hasReceipt,
+                                      onTap: () => hasReceipt
+                                          ? _showReceiptPreview(item)
+                                          : _showReceiptOptions(item),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ],
                           ),
@@ -988,6 +1344,51 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildItemAction({
+    required IconData icon,
+    required String label,
+    required bool isActive,
+    required VoidCallback onTap,
+  }) {
+    final activeColor = const Color(0xFF0F6E6E);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        decoration: BoxDecoration(
+          color: isActive
+              ? activeColor.withAlpha(22)
+              : const Color(0xFFF4F6F9),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              icon,
+              size: 16,
+              color: isActive ? activeColor : const Color(0xFF5A6B7C),
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: isActive ? activeColor : const Color(0xFF5A6B7C),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
