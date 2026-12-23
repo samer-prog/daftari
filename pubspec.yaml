@@ -12,6 +12,8 @@ dependencies:
   speech_to_text: ^7.0.0
   image_picker: ^1.1.2
   path_provider: ^2.1.2
+  pdf: ^3.11.0
+  printing: ^5.13.0
 
 flutter:
   uses-material-design: true
