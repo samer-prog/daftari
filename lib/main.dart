@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:file_selector/file_selector.dart' as fs;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:path_provider/path_provider.dart';
@@ -504,6 +505,7 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
+  static const _widgetCh = MethodChannel('daftari/widget');
   final _ctrl = TextEditingController();
   final _speech = stt.SpeechToText();
   final _picker = ImagePicker();
@@ -516,7 +518,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final List<Snap> _snaps = [];
 
   int _boxIdx = -1, _filter = 0;
-  bool _listening = false, _handledSpeech = false, _loading = true, _useBio = true, _locked = false, _bioOk = false, _noAutoLock = false, _hasLocal = false;
+  bool _listening = false, _handledSpeech = false, _pendingVoice = false, _loading = true, _useBio = true, _locked = false, _bioOk = false, _noAutoLock = false, _hasLocal = false;
   String? _pin, _recWord, _lastBk;
   String _typedPin = '', _pinErr = '';
   DateTime? _pausedAt;
@@ -542,6 +544,51 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         );
       }
     });
+  }
+
+  Future<void> _syncHomeWidget() async {
+    try {
+      final other = _baseCurr == kUSD ? kSYP : kUSD;
+      final eq = conv(_allBal, _baseCurr, other, _rate);
+      await _widgetCh.invokeMethod('updateWidget', {
+        'balance': fmtS(_allBal, _baseCurr),
+        'equiv': '≈ ${fmtS(eq, other)}',
+        'rate': '1\$ = ${fmtN(_rate)} ل.س',
+        'isNeg': _allBal < 0,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _pinHomeWidget() async {
+    await _syncHomeWidget();
+    try {
+      final ok = await _widgetCh.invokeMethod<bool>('pinWidget') ?? false;
+      if (!ok) {
+        _snack('اضغط مطولاً على الشاشة الرئيسية ← التطبيقات المصغرة (Widgets) ← دفتري');
+      }
+    } catch (_) {
+      _snack('اضغط مطولاً على الشاشة الرئيسية ← التطبيقات المصغرة (Widgets) ← دفتري');
+    }
+  }
+
+  void _startVoiceFromWidget() {
+    Future.delayed(const Duration(milliseconds: 280), () {
+      if (!mounted) return;
+      if (_locked) {
+        _pendingVoice = true;
+      } else if (!_listening) {
+        _toggleMic();
+      }
+    });
+  }
+
+  void _checkPendingVoice() {
+    if (_pendingVoice && !_locked) {
+      _pendingVoice = false;
+      Future.delayed(const Duration(milliseconds: 350), () {
+        if (mounted && !_locked && !_listening) _toggleMic();
+      });
+    }
   }
 
   List<BoxEntry> _entries(bool master) {
@@ -580,6 +627,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _widgetCh.setMethodCallHandler((call) async {
+      if (call.method == 'triggerVoice') _startVoiceFromWidget();
+    });
     _init();
   }
 
@@ -621,6 +671,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _loading = false;
         });
       }
+      await _syncHomeWidget();
+      final launchAct = await _widgetCh.invokeMethod<String>('consumeLaunchAction');
+      if (launchAct == 'voice') {
+        _startVoiceFromWidget();
+      }
       if (_locked && _useBio && bio) {
         Future.delayed(const Duration(milliseconds: 300), _bioUnlock);
       } else if (_boxIdx >= 0) {
@@ -628,6 +683,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
     } catch (_) {
       if (mounted) setState(() => _loading = false);
+      _syncHomeWidget();
     }
   }
 
@@ -696,6 +752,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         'snapshots': _snaps.map((s) => s.toJson()).toList(),
       }));
     } catch (_) {}
+    _syncHomeWidget();
   }
 
   void _snack(String msg, {SnackBarAction? action}) {
@@ -731,6 +788,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _typedPin = '';
           _pinErr = '';
         });
+        _checkPendingVoice();
       }
     } catch (_) {
       _noAutoLock = false;
@@ -751,6 +809,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _locked = false;
           _typedPin = '';
         });
+        _checkPendingVoice();
       } else {
         Future.delayed(const Duration(milliseconds: 200), () {
           if (mounted) {
@@ -785,6 +844,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 _saveSec();
                 Navigator.pop(ctx);
                 _snack('تم إلغاء القفل بنجاح');
+                _checkPendingVoice();
               } else {
                 Navigator.pop(ctx);
                 setState(() => _pinErr = 'كلمة الاسترداد غير مطابقة');
@@ -1929,6 +1989,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           IconButton(onPressed: _pdfSheet, icon: const Icon(Icons.picture_as_pdf, color: Color(0xFFD64545))),
           PopupMenuButton<String>(
             onSelected: (v) {
+              if (v == 'widget') _pinHomeWidget();
               if (v == 'rate') _rateDialog();
               if (v == 'tr') _transferDialog();
               if (v == 'edit' && !_isMaster) _boxDialog(edit: _curBox);
@@ -1942,6 +2003,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               }
             },
             itemBuilder: (_) => [
+              const PopupMenuItem(value: 'widget', child: Text('إضافة اختصار الشاشة الرئيسية (Widget)')),
               const PopupMenuItem(value: 'rate', child: Text('تعديل سعر الصرف')),
               const PopupMenuItem(value: 'tr', child: Text('تحويل بين الحسابات')),
               if (!_isMaster) const PopupMenuItem(value: 'edit', child: Text('تعديل اسم وعملة الحساب')),
