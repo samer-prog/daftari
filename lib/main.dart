@@ -48,6 +48,9 @@ class TransactionItem {
   final double amount;
   final bool isIncome;
   final DateTime date;
+  final bool isTransfer;
+  final String? transferGroupId;
+  final String? peerBoxName;
   String? note;
   String? receiptPath;
 
@@ -57,6 +60,9 @@ class TransactionItem {
     required this.amount,
     required this.isIncome,
     required this.date,
+    this.isTransfer = false,
+    this.transferGroupId,
+    this.peerBoxName,
     this.note,
     this.receiptPath,
   });
@@ -67,6 +73,9 @@ class TransactionItem {
         'amount': amount,
         'isIncome': isIncome,
         'date': date.toIso8601String(),
+        'isTransfer': isTransfer,
+        'transferGroupId': transferGroupId,
+        'peerBoxName': peerBoxName,
         'note': note,
         'receiptPath': receiptPath,
       };
@@ -79,6 +88,9 @@ class TransactionItem {
       amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
       isIncome: json['isIncome'] == true,
       date: DateTime.tryParse((json['date'] ?? '').toString()) ?? DateTime.now(),
+      isTransfer: json['isTransfer'] == true,
+      transferGroupId: json['transferGroupId']?.toString(),
+      peerBoxName: json['peerBoxName']?.toString(),
       note: json['note']?.toString(),
       receiptPath: json['receiptPath']?.toString(),
     );
@@ -92,13 +104,20 @@ class CashBox {
   CashBox({required this.name, List<TransactionItem>? items})
       : items = items ?? [];
 
-  double get totalIncome =>
-      items.where((e) => e.isIncome).fold(0.0, (sum, e) => sum + e.amount);
+  // الدخل والمصاريف الحقيقية فقط (بدون تضخيم بالتحويلات الداخلية)
+  double get totalIncome => items
+      .where((e) => e.isIncome && !e.isTransfer)
+      .fold(0.0, (sum, e) => sum + e.amount);
 
-  double get totalExpense =>
-      items.where((e) => !e.isIncome).fold(0.0, (sum, e) => sum + e.amount);
+  double get totalExpense => items
+      .where((e) => !e.isIncome && !e.isTransfer)
+      .fold(0.0, (sum, e) => sum + e.amount);
 
-  double get balance => totalIncome - totalExpense;
+  // الرصيد الصافي يشمل العمليات الحقيقية والتحويلات الواردة والصادرة
+  double get balance => items.fold(
+        0.0,
+        (sum, e) => sum + (e.isIncome ? e.amount : -e.amount),
+      );
 
   Map<String, dynamic> toJson() => {
         'name': name,
@@ -172,6 +191,21 @@ class _BoxTransactionEntry {
   _BoxTransactionEntry({required this.box, required this.item});
 }
 
+class _RemovedEntry {
+  final CashBox box;
+  final int index;
+  final TransactionItem item;
+
+  _RemovedEntry({required this.box, required this.index, required this.item});
+}
+
+class _MatchedBoxPos {
+  final int position;
+  final int boxIndex;
+
+  _MatchedBoxPos({required this.position, required this.boxIndex});
+}
+
 String formatAmount(double value) {
   final isNegative = value < 0;
   final absVal = value.abs();
@@ -216,7 +250,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
 
   // -1 يعني الصندوق الرئيسي (محصلة كل الصناديق)
   int _selectedBoxIndex = -1;
-  int _selectedFilter = 0; // 0: الكل، 1: الدخل، 2: المصاريف
+  int _selectedFilter = 0; // 0: الكل، 1: الدخل، 2: المصاريف، 3: التحويلات
   bool _isListening = false;
   bool _isLoading = true;
 
@@ -232,14 +266,47 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
   double get _allBoxesBalance =>
       _boxes.fold(0.0, (sum, box) => sum + box.balance);
 
-  int get _allTransactionsCount =>
-      _boxes.fold(0, (sum, box) => sum + box.items.length);
+  Set<String> get _outgoingTransferIds {
+    final ids = <String>{};
+    for (final box in _boxes) {
+      for (final item in box.items) {
+        if (item.isTransfer && !item.isIncome && item.transferGroupId != null) {
+          ids.add(item.transferGroupId!);
+        }
+      }
+    }
+    return ids;
+  }
+
+  int get _allTransactionsCount {
+    final outgoingIds = _outgoingTransferIds;
+    int count = 0;
+    for (final box in _boxes) {
+      for (final item in box.items) {
+        if (item.isTransfer &&
+            item.isIncome &&
+            item.transferGroupId != null &&
+            outgoingIds.contains(item.transferGroupId!)) {
+          continue;
+        }
+        count++;
+      }
+    }
+    return count;
+  }
 
   List<_BoxTransactionEntry> get _filteredEntries {
     final List<_BoxTransactionEntry> entries = [];
     if (_isMasterSelected) {
+      final outgoingIds = _outgoingTransferIds;
       for (final box in _boxes) {
         for (final item in box.items) {
+          if (item.isTransfer &&
+              item.isIncome &&
+              item.transferGroupId != null &&
+              outgoingIds.contains(item.transferGroupId!)) {
+            continue;
+          }
           entries.add(_BoxTransactionEntry(box: box, item: item));
         }
       }
@@ -252,10 +319,13 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     }
 
     if (_selectedFilter == 1) {
-      return entries.where((e) => e.item.isIncome).toList();
+      return entries.where((e) => e.item.isIncome && !e.item.isTransfer).toList();
     }
     if (_selectedFilter == 2) {
-      return entries.where((e) => !e.item.isIncome).toList();
+      return entries.where((e) => !e.item.isIncome && !e.item.isTransfer).toList();
+    }
+    if (_selectedFilter == 3) {
+      return entries.where((e) => e.item.isTransfer).toList();
     }
     return entries;
   }
@@ -332,7 +402,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     try {
       final file = await _getDataFile();
       final payload = {
-        'dataVersion': 2,
+        'dataVersion': 3,
         'selectedBoxIndex': _selectedBoxIndex,
         'boxes': _boxes.map((b) => b.toJson()).toList(),
         'snapshots': _snapshots.map((s) => s.toJson()).toList(),
@@ -359,6 +429,19 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
     return result;
   }
 
+  String _normalizeArabicText(String input) {
+    return _normalizeArabicNumbers(input)
+        .replaceAll(RegExp(r'[\u064B-\u065F\u0670]'), '')
+        .replaceAll('أ', 'ا')
+        .replaceAll('إ', 'ا')
+        .replaceAll('آ', 'ا')
+        .replaceAll('ة', 'ه')
+        .replaceAll('ى', 'ي')
+        .replaceAll('ؤ', 'و')
+        .replaceAll('ئ', 'ي')
+        .toLowerCase();
+  }
+
   void _showSnack(String message, {SnackBarAction? action}) {
     ScaffoldMessenger.of(context).clearSnackBars();
     ScaffoldMessenger.of(context).showSnackBar(
@@ -369,6 +452,329 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
         action: action,
       ),
     );
+  }
+
+  void _syncTransferAttachments(TransactionItem sourceItem) {
+    final groupId = sourceItem.transferGroupId;
+    if (!sourceItem.isTransfer || groupId == null) return;
+    for (final box in _boxes) {
+      for (final item in box.items) {
+        if (item.transferGroupId == groupId && item.id != sourceItem.id) {
+          item.note = sourceItem.note;
+          item.receiptPath = sourceItem.receiptPath;
+        }
+      }
+    }
+  }
+
+  void _executeTransfer({
+    required CashBox fromBox,
+    required CashBox toBox,
+    required double amount,
+    String? note,
+  }) {
+    final now = DateTime.now();
+    final groupId = 'tr_${now.microsecondsSinceEpoch}';
+    final cleanNote = (note != null && note.trim().isNotEmpty) ? note.trim() : null;
+
+    final outgoing = TransactionItem(
+      id: '${groupId}_out',
+      title: 'تحويل إلى ${toBox.name}',
+      amount: amount,
+      isIncome: false,
+      date: now,
+      isTransfer: true,
+      transferGroupId: groupId,
+      peerBoxName: toBox.name,
+      note: cleanNote,
+    );
+
+    final incoming = TransactionItem(
+      id: '${groupId}_in',
+      title: 'تحويل من ${fromBox.name}',
+      amount: amount,
+      isIncome: true,
+      date: now,
+      isTransfer: true,
+      transferGroupId: groupId,
+      peerBoxName: fromBox.name,
+      note: cleanNote,
+    );
+
+    setState(() {
+      fromBox.items.insert(0, outgoing);
+      toBox.items.insert(0, incoming);
+      _controller.clear();
+    });
+    _saveData();
+
+    _showSnack(
+      'تم تحويل ${formatAmount(amount)} من "${fromBox.name}" إلى "${toBox.name}"',
+      action: SnackBarAction(
+        label: 'تراجع',
+        onPressed: () {
+          setState(() {
+            fromBox.items.removeWhere((e) => e.transferGroupId == groupId);
+            toBox.items.removeWhere((e) => e.transferGroupId == groupId);
+          });
+          _saveData();
+        },
+      ),
+    );
+  }
+
+  Future<void> _showTransferDialog({
+    double? initialAmount,
+    int? initialFromIndex,
+    int? initialToIndex,
+    String? initialNote,
+  }) async {
+    if (_boxes.length < 2) {
+      _showSnack(
+        'تحتاج لصندوقين على الأقل لإجراء تحويل',
+        action: SnackBarAction(
+          label: 'إضافة صندوق',
+          onPressed: _showAddBoxDialog,
+        ),
+      );
+      return;
+    }
+
+    int fromIdx = initialFromIndex ??
+        (_isMasterSelected ? 0 : _selectedBoxIndex.clamp(0, _boxes.length - 1));
+    int toIdx = initialToIndex ?? (fromIdx == 0 ? 1 : 0);
+    if (toIdx == fromIdx) {
+      toIdx = (fromIdx + 1) % _boxes.length;
+    }
+
+    final amountController = TextEditingController(
+      text: initialAmount != null ? formatAmount(initialAmount).replaceAll(',', '') : '',
+    );
+    final noteController = TextEditingController(text: initialNote ?? '');
+
+    await showDialog(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          return AlertDialog(
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            title: const Row(
+              children: [
+                Icon(Icons.swap_horiz_rounded, color: Color(0xFF2B6CB0)),
+                SizedBox(width: 8),
+                Text('تحويل بين الصناديق'),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'من صندوق (الصادر)',
+                    style: TextStyle(fontSize: 12, color: Color(0xFF6B7A8C)),
+                  ),
+                  const SizedBox(height: 6),
+                  DropdownButtonFormField<int>(
+                    value: fromIdx,
+                    isExpanded: true,
+                    decoration: InputDecoration(
+                      filled: true,
+                      fillColor: const Color(0xFFF4F6F9),
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                    items: List.generate(_boxes.length, (i) {
+                      return DropdownMenuItem<int>(
+                        value: i,
+                        child: Text(
+                          '${_boxes[i].name} (${formatSignedAmount(_boxes[i].balance)})',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      );
+                    }),
+                    onChanged: (val) {
+                      if (val == null) return;
+                      setDialogState(() {
+                        if (val == toIdx) {
+                          toIdx = fromIdx;
+                        }
+                        fromIdx = val;
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'إلى صندوق (الوارد)',
+                    style: TextStyle(fontSize: 12, color: Color(0xFF6B7A8C)),
+                  ),
+                  const SizedBox(height: 6),
+                  DropdownButtonFormField<int>(
+                    value: toIdx,
+                    isExpanded: true,
+                    decoration: InputDecoration(
+                      filled: true,
+                      fillColor: const Color(0xFFF4F6F9),
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                    items: List.generate(_boxes.length, (i) {
+                      return DropdownMenuItem<int>(
+                        value: i,
+                        child: Text(
+                          '${_boxes[i].name} (${formatSignedAmount(_boxes[i].balance)})',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      );
+                    }),
+                    onChanged: (val) {
+                      if (val == null) return;
+                      setDialogState(() {
+                        if (val == fromIdx) {
+                          fromIdx = toIdx;
+                        }
+                        toIdx = val;
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: amountController,
+                    autofocus: initialAmount == null,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: InputDecoration(
+                      labelText: 'المبلغ',
+                      hintText: 'مثال: 50000',
+                      prefixIcon: const Icon(Icons.payments_outlined, size: 20),
+                      filled: true,
+                      fillColor: const Color(0xFFF4F6F9),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: noteController,
+                    decoration: InputDecoration(
+                      labelText: 'ملاحظة (اختياري)',
+                      hintText: 'مثال: تمويل مصاريف المنزل',
+                      filled: true,
+                      fillColor: const Color(0xFFF4F6F9),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('إلغاء'),
+              ),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF2B6CB0),
+                ),
+                onPressed: () {
+                  final rawAmt = _normalizeArabicNumbers(
+                    amountController.text.trim().replaceAll(',', ''),
+                  );
+                  final amount = double.tryParse(rawAmt) ?? 0;
+                  if (amount <= 0) {
+                    _showSnack('أدخل مبلغاً صحيحاً أكبر من صفر');
+                    return;
+                  }
+                  if (fromIdx == toIdx) {
+                    _showSnack('اختر صندوقين مختلفين للتحويل');
+                    return;
+                  }
+                  Navigator.pop(dialogContext);
+                  _executeTransfer(
+                    fromBox: _boxes[fromIdx],
+                    toBox: _boxes[toIdx],
+                    amount: amount,
+                    note: noteController.text,
+                  );
+                },
+                icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+                label: const Text('تأكيد التحويل'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _handleTransferCommand(String rawText, double amount) async {
+    if (_boxes.length < 2) {
+      _showSnack(
+        'أضف صندوقاً ثانياً أولاً لتتمكن من التحويل بين الصناديق',
+        action: SnackBarAction(
+          label: 'إضافة صندوق',
+          onPressed: _showAddBoxDialog,
+        ),
+      );
+      return;
+    }
+
+    final normText = _normalizeArabicText(rawText);
+    final matches = <_MatchedBoxPos>[];
+
+    for (int i = 0; i < _boxes.length; i++) {
+      final fullName = _normalizeArabicText(_boxes[i].name).trim();
+      if (fullName.isEmpty) continue;
+
+      int pos = normText.indexOf(fullName);
+      if (pos == -1) {
+        String shortName = fullName;
+        if (shortName.startsWith('صندوق ')) {
+          shortName = shortName.substring('صندوق '.length).trim();
+        }
+        if (shortName.length >= 2) {
+          pos = normText.indexOf(shortName);
+          if (pos == -1 && shortName.startsWith('ال') && shortName.length >= 4) {
+            pos = normText.indexOf(shortName.substring(2));
+          }
+        }
+      }
+
+      if (pos != -1) {
+        matches.add(_MatchedBoxPos(position: pos, boxIndex: i));
+      }
+    }
+
+    matches.sort((a, b) => a.position.compareTo(b.position));
+
+    if (matches.length >= 2 && matches[0].boxIndex != matches[1].boxIndex) {
+      _executeTransfer(
+        fromBox: _boxes[matches[0].boxIndex],
+        toBox: _boxes[matches[1].boxIndex],
+        amount: amount,
+        note: rawText.trim(),
+      );
+    } else {
+      await _showTransferDialog(
+        initialAmount: amount,
+        initialFromIndex: matches.isNotEmpty ? matches[0].boxIndex : null,
+        initialNote: rawText.trim(),
+      );
+    }
   }
 
   Future<CashBox?> _chooseTargetBoxSheet(String transactionTitle) async {
@@ -467,25 +873,39 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
 
     final match = RegExp(r'\d+(\.\d+)?').firstMatch(text);
     if (match == null) {
-      _showSnack('لم أجد رقماً في الأمر. مثال: صرفت 5000 خبز');
+      _showSnack('لم أجد رقماً في الأمر. مثال: صرفت 5000 خبز أو حولت 50000 من المحل للمنزل');
       return;
     }
 
     final amount = double.tryParse(match.group(0)!) ?? 0;
     if (amount <= 0) return;
 
+    final normalized = _normalizeArabicText(text);
+    final transferWords = [
+      'حولت',
+      'تحويل',
+      'حول',
+      'انقل',
+      'نقل',
+      'نقلت',
+    ];
+    final isTransferCmd = transferWords.any((w) => normalized.contains(w));
+    if (isTransferCmd) {
+      await _handleTransferCommand(rawText, amount);
+      return;
+    }
+
     final incomeWords = [
       'دخل',
       'قبضت',
       'قبض',
-      'إيراد',
       'ايراد',
       'مبيعات',
       'ربح',
       'له',
       'وارد',
     ];
-    final isIncome = incomeWords.any((word) => text.contains(word));
+    final isIncome = incomeWords.any((word) => normalized.contains(word));
 
     CashBox targetBox;
     if (_isMasterSelected) {
@@ -521,6 +941,46 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
   }
 
   void _deleteTransaction(CashBox box, TransactionItem item) {
+    final removedEntries = <_RemovedEntry>[];
+
+    if (item.isTransfer && item.transferGroupId != null) {
+      final groupId = item.transferGroupId!;
+      for (final b in _boxes) {
+        for (int i = b.items.length - 1; i >= 0; i--) {
+          if (b.items[i].transferGroupId == groupId) {
+            removedEntries.add(_RemovedEntry(box: b, index: i, item: b.items[i]));
+          }
+        }
+      }
+      if (removedEntries.isEmpty) return;
+
+      setState(() {
+        for (final entry in removedEntries) {
+          entry.box.items.remove(entry.item);
+        }
+      });
+      _saveData();
+
+      _showSnack(
+        'تم حذف التحويل من الصندوقين',
+        action: SnackBarAction(
+          label: 'تراجع',
+          onPressed: () {
+            setState(() {
+              for (final entry in removedEntries) {
+                final insertAt = entry.index <= entry.box.items.length
+                    ? entry.index
+                    : entry.box.items.length;
+                entry.box.items.insert(insertAt, entry.item);
+              }
+            });
+            _saveData();
+          },
+        ),
+      );
+      return;
+    }
+
     final removedIndex = box.items.indexOf(item);
     if (removedIndex == -1) return;
 
@@ -769,7 +1229,10 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
           if ((item.note ?? '').isNotEmpty)
             TextButton(
               onPressed: () {
-                setState(() => item.note = null);
+                setState(() {
+                  item.note = null;
+                  _syncTransferAttachments(item);
+                });
                 _saveData();
                 Navigator.pop(dialogContext);
               },
@@ -787,6 +1250,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
               final text = noteController.text.trim();
               setState(() {
                 item.note = text.isEmpty ? null : text;
+                _syncTransferAttachments(item);
               });
               _saveData();
               Navigator.pop(dialogContext);
@@ -818,6 +1282,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
 
         setState(() {
           item.receiptPath = savedPath;
+          _syncTransferAttachments(item);
         });
         _saveData();
       }
@@ -980,7 +1445,10 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                       foregroundColor: Colors.red.shade600,
                     ),
                     onPressed: () {
-                      setState(() => item.receiptPath = null);
+                      setState(() {
+                        item.receiptPath = null;
+                        _syncTransferAttachments(item);
+                      });
                       _saveData();
                       Navigator.pop(dialogContext);
                     },
@@ -1222,6 +1690,12 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
         ),
         actions: [
           IconButton(
+            tooltip: 'تحويل بين الصناديق',
+            onPressed: () => _showTransferDialog(),
+            icon: const Icon(Icons.swap_horiz_rounded,
+                color: Color(0xFF2B6CB0)),
+          ),
+          IconButton(
             tooltip: 'سجل ومقارنة الأرصدة',
             onPressed: _openComparisonPage,
             icon: Stack(
@@ -1259,12 +1733,24 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
               borderRadius: BorderRadius.circular(14),
             ),
             onSelected: (value) {
+              if (value == 'transfer') _showTransferDialog();
               if (value == 'save_snapshot') _showSaveSnapshotDialog();
               if (value == 'compare') _openComparisonPage();
               if (value == 'rename') _showRenameBoxDialog();
               if (value == 'delete') _confirmDeleteBox();
             },
             itemBuilder: (context) => [
+              const PopupMenuItem(
+                value: 'transfer',
+                child: Row(
+                  children: [
+                    Icon(Icons.swap_horiz_rounded,
+                        size: 18, color: Color(0xFF2B6CB0)),
+                    SizedBox(width: 8),
+                    Text('تحويل بين الصناديق'),
+                  ],
+                ),
+              ),
               const PopupMenuItem(
                 value: 'save_snapshot',
                 child: Row(
@@ -1318,7 +1804,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
       ),
       body: Column(
         children: [
-          // شريط الصناديق (أول عنصر هو الصندوق الرئيسي - المحصلة)
+          // شريط الصناديق
           SizedBox(
             height: 60,
             child: ListView.separated(
@@ -1327,7 +1813,6 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
               itemCount: _boxes.length + 2,
               separatorBuilder: (_, __) => const SizedBox(width: 10),
               itemBuilder: (context, index) {
-                // 0: الصندوق الرئيسي (محصلة الكل)
                 if (index == 0) {
                   final isSelected = _isMasterSelected;
                   final totalBal = _allBoxesBalance;
@@ -1421,7 +1906,6 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                   );
                 }
 
-                // آخر عنصر: زر صندوق جديد
                 if (index == _boxes.length + 1) {
                   return InkWell(
                     onTap: _showAddBoxDialog,
@@ -1454,7 +1938,6 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                   );
                 }
 
-                // الصناديق الفرعية
                 final boxIdx = index - 1;
                 final current = _boxes[boxIdx];
                 final isSelected = boxIdx == _selectedBoxIndex;
@@ -1687,62 +2170,26 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                 Row(
                   children: [
                     Expanded(
-                      child: InkWell(
-                        onTap: _showSaveSnapshotDialog,
-                        borderRadius: BorderRadius.circular(12),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withAlpha(35),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: const Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.bookmark_add_outlined,
-                                  color: Colors.white, size: 16),
-                              SizedBox(width: 6),
-                              Text(
-                                'حفظ الرصيد بتاريخ',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                      child: _buildCardActionBtn(
+                        icon: Icons.swap_horiz_rounded,
+                        label: 'تحويل',
+                        onTap: () => _showTransferDialog(),
                       ),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 8),
                     Expanded(
-                      child: InkWell(
+                      child: _buildCardActionBtn(
+                        icon: Icons.bookmark_add_outlined,
+                        label: 'حفظ رصيد',
+                        onTap: _showSaveSnapshotDialog,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _buildCardActionBtn(
+                        icon: Icons.compare_arrows_rounded,
+                        label: 'مقارنة (${_snapshots.length})',
                         onTap: _openComparisonPage,
-                        borderRadius: BorderRadius.circular(12),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withAlpha(35),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              const Icon(Icons.compare_arrows_rounded,
-                                  color: Colors.white, size: 16),
-                              const SizedBox(width: 6),
-                              Text(
-                                'مقارنة (${_snapshots.length})',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
                       ),
                     ),
                   ],
@@ -1759,17 +2206,28 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                 Text(
                   _isMasterSelected ? 'جميع العمليات' : 'العمليات',
                   style: const TextStyle(
-                    fontSize: 16,
+                    fontSize: 15,
                     fontWeight: FontWeight.bold,
                     color: Color(0xFF1A2530),
                   ),
                 ),
-                const Spacer(),
-                _buildFilterPill('الكل', 0),
-                const SizedBox(width: 6),
-                _buildFilterPill('الدخل', 1),
-                const SizedBox(width: 6),
-                _buildFilterPill('المصاريف', 2),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        _buildFilterPill('الكل', 0),
+                        const SizedBox(width: 6),
+                        _buildFilterPill('الدخل', 1),
+                        const SizedBox(width: 6),
+                        _buildFilterPill('المصاريف', 2),
+                        const SizedBox(width: 6),
+                        _buildFilterPill('التحويلات', 3),
+                      ],
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -1812,7 +2270,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                           ),
                           const SizedBox(height: 6),
                           const Text(
-                            'اكتب في الأسفل أو اضغط الميكروفون وقل:\n"صرفت 5000 خبز" أو "قبضت 25000 مبيعات"',
+                            'قل مثلاً: "صرفت 5000 خبز"\nأو: "حولت 50000 من المحل إلى المنزل"',
                             style: TextStyle(
                               fontSize: 13,
                               color: Color(0xFF7A8999),
@@ -1831,9 +2289,35 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                       final entry = filtered[index];
                       final item = entry.item;
                       final ownerBox = entry.box;
-                      final color = item.isIncome
-                          ? const Color(0xFF1B8A5A)
-                          : const Color(0xFFD64545);
+
+                      final Color color = item.isTransfer
+                          ? const Color(0xFF2B6CB0)
+                          : (item.isIncome
+                              ? const Color(0xFF1B8A5A)
+                              : const Color(0xFFD64545));
+
+                      final IconData iconData = item.isTransfer
+                          ? Icons.swap_horiz_rounded
+                          : (item.isIncome
+                              ? Icons.arrow_downward_rounded
+                              : Icons.arrow_upward_rounded);
+
+                      final String displayTitle =
+                          (item.isTransfer && _isMasterSelected && !item.isIncome && item.peerBoxName != null)
+                              ? 'تحويل: ${ownerBox.name} ← ${item.peerBoxName}'
+                              : item.title;
+
+                      final String typeBadge = item.isTransfer
+                          ? (_isMasterSelected
+                              ? 'تحويل داخلي'
+                              : (item.isIncome ? 'تحويل وارد' : 'تحويل صادر'))
+                          : (item.isIncome ? 'دخل' : 'مصروف');
+
+                      final String amountText =
+                          (item.isTransfer && _isMasterSelected)
+                              ? formatAmount(item.amount)
+                              : '${item.isIncome ? '+' : '-'}${formatAmount(item.amount)}';
+
                       final hasNote =
                           item.note != null && item.note!.trim().isNotEmpty;
                       final hasReceipt = item.receiptPath != null &&
@@ -1881,9 +2365,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                                       borderRadius: BorderRadius.circular(14),
                                     ),
                                     child: Icon(
-                                      item.isIncome
-                                          ? Icons.arrow_downward_rounded
-                                          : Icons.arrow_upward_rounded,
+                                      iconData,
                                       color: color,
                                       size: 22,
                                     ),
@@ -1895,7 +2377,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                                           CrossAxisAlignment.start,
                                       children: [
                                         Text(
-                                          item.title,
+                                          displayTitle,
                                           maxLines: 2,
                                           overflow: TextOverflow.ellipsis,
                                           style: const TextStyle(
@@ -1922,7 +2404,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                                                     BorderRadius.circular(6),
                                               ),
                                               child: Text(
-                                                item.isIncome ? 'دخل' : 'مصروف',
+                                                typeBadge,
                                                 style: TextStyle(
                                                   fontSize: 11,
                                                   fontWeight: FontWeight.w600,
@@ -1930,7 +2412,8 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                                                 ),
                                               ),
                                             ),
-                                            if (_isMasterSelected)
+                                            if (_isMasterSelected &&
+                                                !item.isTransfer)
                                               Container(
                                                 padding:
                                                     const EdgeInsets.symmetric(
@@ -1967,7 +2450,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                                   Directionality(
                                     textDirection: TextDirection.ltr,
                                     child: Text(
-                                      '${item.isIncome ? '+' : '-'}${formatAmount(item.amount)}',
+                                      amountText,
                                       style: TextStyle(
                                         fontWeight: FontWeight.bold,
                                         fontSize: 15,
@@ -2148,11 +2631,11 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
                       onSubmitted: _processCommand,
                       decoration: InputDecoration(
                         hintText: _isMasterSelected
-                            ? 'سجّل عملية (ستختار الصندوق)...'
+                            ? 'سجّل أو قل "حولت 50000 من.. إلى.."'
                             : 'سجّل في ${_currentBox.name}...',
                         hintStyle: const TextStyle(
                           color: Color(0xFF8A98A8),
-                          fontSize: 14,
+                          fontSize: 13,
                         ),
                         filled: true,
                         fillColor: const Color(0xFFF1F4F8),
@@ -2204,6 +2687,43 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildCardActionBtn({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+        decoration: BoxDecoration(
+          color: Colors.white.withAlpha(35),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, color: Colors.white, size: 15),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -2316,7 +2836,7 @@ class _AccountingHomePageState extends State<AccountingHomePage> {
       onTap: () => setState(() => _selectedFilter = filterIndex),
       borderRadius: BorderRadius.circular(12),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
         decoration: BoxDecoration(
           color: isSelected ? const Color(0xFF0F6E6E) : Colors.white,
           borderRadius: BorderRadius.circular(12),
