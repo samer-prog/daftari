@@ -14,6 +14,25 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+      - name: Setup fixed signing key
+        run: |
+          if [ ! -f ".keystore/debug.keystore" ]; then
+            mkdir -p .keystore
+            keytool -genkeypair -v \
+              -keystore .keystore/debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add .keystore/debug.keystore
+            git commit -m "Add fixed keystore for direct app updates"
+            git push
+          fi
+          mkdir -p "$HOME/.android"
+          cp .keystore/debug.keystore "$HOME/.android/debug.keystore"
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
@@ -39,8 +58,9 @@ jobs:
           EOF
       - name: Build APK
         run: |
+          export ANDROID_USER_HOME="$HOME/.android"
           flutter pub get
-          flutter build apk --release
+          flutter build apk --release --build-number=${{ github.run_number }}
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
