@@ -10,6 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   speech_to_text: ^7.0.0
+  image_picker: ^1.1.2
 
 flutter:
   uses-material-design: true
