@@ -18,107 +18,68 @@ const kSYP = 'SYP';
 const kUSD = 'USD';
 const kTeal = Color(0xFF0F6E6E);
 
-const kUsdWords = {
-  'usd',
-  'us',
-  'dollar',
-  'dollars',
-  'دولار',
-  'دولارات',
-  'دولر',
-  'دولارز',
-  'امريكي',
-  'اميركي',
-  'امريكيه',
-  'اميركيه',
-  'اخضر',
-  'يواسدي',
-  'اسدي',
-  'يوزدي',
+const kUsdWords = {'usd', 'us', 'dollar', 'dollars', 'دولار', 'دولارات', 'دولر', 'دولارز', 'امريكي', 'اميركي', 'امريكيه', 'اميركيه', 'اخضر', 'يواسدي', 'اسدي', 'يوزدي'};
+const kUsdPhrases = ['يو اس دي', 'يواس دي', 'يو اسدي', 'يواسدي', 'يو اس تي', 'يو اس بي', 'يو از دي', 'يوز دي', 'اس دي', 'u s d', 'usd'];
+const kSypWords = {'syp', 'syrian', 'lira', 'ليره', 'ليرا', 'ليرات', 'لير', 'سوري', 'سوريه', 'سوريا'};
+const kSypPhrases = ['اس واي بي', 'ل س', 'syp', 'ليره سوريه', 'ليرا سوريه'];
+
+const kIncWords = {
+  'دخل', 'داخل', 'مدخول', 'مداخيل', 'ادخال', 'ادخلت',
+  'قبض', 'قبضت', 'مقبوض', 'مقبوضات', 'قابض', 'اقبض',
+  'دفعه', 'دفعات', 'دفعتين',
+  'ايراد', 'ايرادات', 'وارد', 'واردات', 'توريد', 'ورد', 'وردني',
+  'مبيع', 'مبيعات', 'بيع', 'بعت', 'بعته', 'مباع',
+  'ربح', 'ربحت', 'ارباح', 'فايده', 'عموله', 'مكسب', 'مكاسب', 'كسبت',
+  'استلمت', 'استلم', 'استلام', 'مستلم', 'مستلمات', 'تسلمت', 'تسلم',
+  'وصل', 'وصلني', 'وصلت', 'وصلتني', 'اجاني', 'اجا', 'اجتني', 'جاني', 'جاء', 'جاءني', 'جبت', 'جاب', 'جابلي', 'اعطاني', 'عطاني', 'سلمني', 'سلموني',
+  'ايداع', 'اودعت', 'مودع', 'اضافه', 'اضفت', 'اضيف', 'زودت', 'زياده', 'زايد', 'موجب', 'داين',
+  'تحصيل', 'حصلت', 'محصل', 'جبايه', 'حواله', 'حوالات',
+  'له', 'لنا', 'النا', 'استرداد', 'مرتجع', 'رجع', 'رجعلي', 'راجع', 'ردلي',
 };
 
-const kUsdPhrases = [
-  'يو اس دي',
-  'يواس دي',
-  'يو اسدي',
-  'يواسدي',
-  'يو اس تي',
-  'يو اس بي',
-  'يو از دي',
-  'يوز دي',
-  'اس دي',
-  'u s d',
-  'usd',
+const kExpWords = {
+  'مصروف', 'مصاريف', 'صرف', 'صرفت', 'منصرف', 'منصرفات', 'اصرف',
+  'مدفوع', 'مدفوعات', 'دفع', 'دفعت', 'ادفع', 'دافع',
+  'خرج', 'خارج', 'مخرج', 'اخراج', 'اخرجت', 'طلع', 'طلعت', 'صادر', 'صادرات',
+  'شراء', 'شرا', 'شريت', 'اشتريت', 'مشتريات', 'مشتري',
+  'سحب', 'سحبت', 'مسحوب', 'مسحوبات',
+  'فاتوره', 'فواتير', 'اجار', 'ايجار', 'اجور', 'اجره', 'راتب', 'رواتب', 'معاش', 'معاشات', 'يوميه',
+  'تسديد', 'سددت', 'سداد', 'وفيت', 'قسط', 'اقساط',
+  'خصم', 'خصمت', 'مخصوم', 'نقص', 'نقصت', 'ناقص', 'تنزيل', 'نزلت', 'سالب', 'مدين', 'خساره', 'خساير',
+  'عليه', 'علينا', 'مني', 'منا', 'تكلفه', 'تكاليف', 'كلف', 'كلفني', 'ثمن', 'حق',
+  'ضريبه', 'ضرايب', 'صيانه', 'مواصلات', 'بنزين', 'مازوت', 'كهربا', 'كهرباء', 'مياه', 'انترنت', 'توصيل',
+  'اعطيت', 'عطيت', 'سلمت', 'انفقت', 'انفاق', 'نفقه', 'نفقات',
+};
+
+const kWeakExpWords = {'بضاعه', 'شحن', 'نقل', 'غراض', 'اغراض', 'غرض', 'خبز', 'اكل', 'غداء', 'عشاء', 'فطور', 'قهوه', 'دخان'};
+
+const kIncPhrases = [
+  'سند قبض', 'دفعه من', 'دفعه وصلت', 'وصلت دفعه', 'اجتني دفعه',
+  'قبض دفعه', 'استلام دفعه', 'استلمت دفعه', 'حواله وارده', 'تحويل وارد', 'راس مال', 'رصيد افتتاحي',
 ];
 
-const kSypWords = {
-  'syp',
-  'syrian',
-  'lira',
-  'ليره',
-  'ليرا',
-  'ليرات',
-  'لير',
-  'سوري',
-  'سوريه',
-  'سوريا',
-};
-
-const kSypPhrases = [
-  'اس واي بي',
-  'ل س',
-  'syp',
-  'ليره سوريه',
-  'ليرا سوريه',
+const kExpPhrases = [
+  'سند صرف', 'دفعت له', 'دفع له', 'مدفوع ل', 'صرف ل',
+  'تسديد دفعه', 'دفع دفعه', 'دفعت دفعه', 'سحب شخصي', 'مصاريف شخصيه', 'مصروف شخصي', 'شراء بضاعه', 'اجار محل', 'ايجار محل',
 ];
 
-const kStopWords = {
-  'حساب',
-  'صندوق',
-  'شركه',
-  'مكتب',
-  'محل',
-  'فرع',
-  'افتح',
-  'انتقل',
-  'انتقال',
-  'حولني',
-  'انقلني',
-  'روح',
-  'فوت',
-  'ادخل',
-  'علي',
-  'الي',
-  'في',
-  'من',
-  'عن',
-  'قبضت',
-  'قبض',
-  'صرفت',
-  'صرف',
-  'دفعت',
-  'دفع',
-  'دخل',
-  'داخل',
-  'وارد',
-  'ايراد',
-  'مبيعات',
-  'ربح',
-  'استلمت',
-  'وصلني',
-  'مصروف',
-  'مصاريف',
-  'شراء',
-  'اشتريت',
-  'حولت',
-  'تحويل',
-  'تصريف',
-  'مبلغ',
-  'بقيمه',
-  'قيمه',
-  'له',
-  'عليه',
+const kBaseStopWords = {
+  'حساب', 'صندوق', 'شركه', 'مكتب', 'محل', 'فرع', 'افتح', 'انتقل', 'انتقال', 'حولني', 'انقلني', 'روح', 'فوت', 'ادخل',
+  'سجل', 'اضف', 'حط', 'قيد', 'اكتب', 'علي', 'الي', 'في', 'من', 'عن', 'حولت', 'تحويل', 'تصريف', 'مبلغ', 'بقيمه', 'قيمه',
+  'الف', 'الاف', 'الفين', 'مليون', 'مليونين', 'ملايين',
 };
+
+bool isStopWord(String w) {
+  final st = stemAr(w);
+  return kBaseStopWords.contains(w) ||
+      kBaseStopWords.contains(st) ||
+      kIncWords.contains(w) ||
+      kIncWords.contains(st) ||
+      kExpWords.contains(w) ||
+      kExpWords.contains(st) ||
+      kWeakExpWords.contains(w) ||
+      kWeakExpWords.contains(st);
+}
 
 String cLabel(String c) => c == kUSD ? 'دولار (USD)' : 'ليرة سورية (SYP)';
 
@@ -271,6 +232,84 @@ bool isCurrToken(String t) {
     }
   }
   return (bestCurr, bestPos);
+}
+
+bool hasAccountPrefixNearCurr(List<String> tokens, String curr) {
+  final words = curr == kUSD ? kUsdWords : kSypWords;
+  final phrases = curr == kUSD ? kUsdPhrases : kSypPhrases;
+  for (int i = 0; i < tokens.length; i++) {
+    final t = tokens[i], st = stemAr(t);
+    if (t == 'حساب' || t == 'صندوق' || st == 'حساب' || st == 'صندوق') {
+      final end = (i + 4) < tokens.length ? (i + 4) : tokens.length;
+      final win = tokens.sublist(i + 1, end);
+      final joined = win.join(' ');
+      if (win.any((w) => words.contains(w) || words.contains(stemAr(w)))) return true;
+      if (phrases.any((p) => joined.contains(p))) return true;
+    }
+  }
+  return false;
+}
+
+double? extractAmount(String raw) {
+  var t = normNum(raw.trim());
+  while (true) {
+    final nt = t.replaceAllMapped(RegExp(r'(\d)[,،](\d{3})(?!\d)'), (m) => '${m[1]}${m[2]}');
+    if (nt == t) break;
+    t = nt;
+  }
+  final m = RegExp(r'\d+(\.\d+)?').firstMatch(t);
+  if (m != null) {
+    var val = double.tryParse(m.group(0)!) ?? 0;
+    if (val <= 0) return null;
+    final after = normTxt(t.substring(m.end)).trim();
+    if (RegExp(r'^(الف|الاف)(\s|$)').hasMatch(after)) {
+      val *= 1000;
+    } else if (RegExp(r'^(مليون|ملايين)(\s|$)').hasMatch(after)) {
+      val *= 1000000;
+    }
+    return val;
+  }
+  final toks = cleanMatch(normTxt(t)).split(' ');
+  if (toks.contains('الفين')) return 2000.0;
+  if (toks.contains('مليونين')) return 2000000.0;
+  if (toks.contains('الف')) return 1000.0;
+  if (toks.contains('مليون')) return 1000000.0;
+  return null;
+}
+
+class BoxMatch {
+  final int index;
+  final Set<int> tokens;
+  BoxMatch(this.index, this.tokens);
+}
+
+class TxClass {
+  final bool isIncome;
+  final int incScore, expScore;
+  TxClass(this.isIncome, this.incScore, this.expScore);
+}
+
+TxClass classifyTx(String clean, List<String> tokens, Set<int> boxTokens) {
+  int inc = 0, exp = 0;
+  final padded = ' $clean ';
+  for (final p in kIncPhrases) {
+    if (padded.contains(' $p ')) inc += 4;
+  }
+  for (final p in kExpPhrases) {
+    if (padded.contains(' $p ')) exp += 4;
+  }
+  for (int ti = 0; ti < tokens.length; ti++) {
+    if (boxTokens.contains(ti)) continue;
+    final w = tokens[ti], st = stemAr(w);
+    if (kExpWords.contains(w) || kExpWords.contains(st)) {
+      exp += 2;
+    } else if (kIncWords.contains(w) || kIncWords.contains(st)) {
+      inc += 2;
+    } else if (kWeakExpWords.contains(w) || kWeakExpWords.contains(st)) {
+      exp += 1;
+    }
+  }
+  return TxClass(inc > exp, inc, exp);
 }
 
 InputDecoration fieldDec(String label, {String? hint, String? pre, String? suf}) => InputDecoration(
@@ -507,7 +546,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final List<CashBox> _boxes = [CashBox(name: 'حساب الدولار', currency: kUSD), CashBox(name: 'حساب الليرة', currency: kSYP)];
   final List<Snap> _snaps = [];
 
-  // _boxIdx == -1 => رئيسي دولار (USD), _boxIdx == -2 => رئيسي سوري (SYP), >= 0 => حساب فردي
   int _boxIdx = -1, _filter = 0;
   bool _listening = false, _handledSpeech = false, _pendingVoice = false, _loading = true, _useBio = true, _locked = false, _bioOk = false, _noAutoLock = false, _hasLocal = false;
   String? _pin, _recWord, _lastBk;
@@ -1558,19 +1596,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  int? _findBoxIndex(String nt) {
-    final clean = cleanMatch(nt);
-    if (clean.isEmpty) return null;
-    final tokens = clean.split(' ');
-    if (tokens.isEmpty) return null;
+  BoxMatch? _findBoxMatch(String clean, List<String> tokens) {
+    if (clean.isEmpty || tokens.isEmpty) return null;
 
     final (spokenCurr, currPos) = detectCurrPos(clean, tokens);
+    final padded = ' $clean ';
 
-    if (clean == 'صفحه سوري' || clean == 'الصفحه سوري' || clean == 'صفحه السوري' || clean == 'سوري رييسي' || clean == 'السوري الرييسي' || clean == 'صفحه الليره') {
-      return -2;
+    for (final mp in const ['صفحه سوري', 'الصفحه سوري', 'صفحه السوري', 'سوري رييسي', 'السوري الرييسي', 'صفحه الليره']) {
+      if (padded.contains(' $mp ')) return BoxMatch(-2, <int>{});
+    }
+    for (final mp in const ['صفحه دولار', 'الصفحه دولار', 'صفحه الدولار']) {
+      if (padded.contains(' $mp ')) return BoxMatch(-1, <int>{});
     }
     if (tokens.any((w) => const {'الرييسي', 'رييسي', 'الرييسيه', 'رييسيه'}.contains(w))) {
-      return spokenCurr == kSYP ? -2 : -1;
+      return BoxMatch(spokenCurr == kSYP ? -2 : -1, <int>{});
     }
 
     int numIdx = 999999;
@@ -1581,8 +1620,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
     }
 
+    final curCurr = _curBox?.currency;
     int? bestIdx;
     int bestScore = -999999;
+    Set<int> bestTokens = <int>{};
 
     for (int i = 0; i < _boxes.length; i++) {
       final b = _boxes[i];
@@ -1592,17 +1633,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final contentWords = <String>[];
       for (final w in bTokens) {
         final st = stemAr(w);
-        if (st.length >= 2 &&
-            !kStopWords.contains(w) &&
-            !kStopWords.contains(st) &&
-            !isCurrToken(w) &&
-            !RegExp(r'^\d+$').hasMatch(w)) {
+        if (st.length >= 2 && !isStopWord(w) && !isCurrToken(w) && !RegExp(r'^\d+$').hasMatch(w)) {
           contentWords.add(w);
         }
       }
 
       if (contentWords.isEmpty) {
         if (spokenCurr == b.currency) {
+          final explicit = hasAccountPrefixNearCurr(tokens, b.currency);
           int currTokIdx = 999999;
           final set = b.currency == kUSD ? kUsdWords : kSypWords;
           for (int ti = 0; ti < tokens.length; ti++) {
@@ -1616,12 +1654,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             final firstNumPos = clean.indexOf(tokens[numIdx]);
             beforeNum = currPos < firstNumPos;
           }
-          if (currTokIdx < numIdx || beforeNum) {
-            final score = 300 - currPos;
-            if (score > bestScore) {
-              bestScore = score;
-              bestIdx = i;
-            }
+          int? score;
+          if (explicit) {
+            score = 2600;
+          } else if (numIdx == 999999 || _isMaster || currTokIdx < numIdx || beforeNum || (curCurr != null && b.currency != curCurr)) {
+            score = 500;
+          }
+          if (score != null && score > bestScore) {
+            bestScore = score;
+            bestIdx = i;
+            bestTokens = <int>{};
           }
         }
         continue;
@@ -1629,16 +1671,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
       int totalW = 0;
       int matchedW = 0;
-      int earliest = 999999;
+      final matchedToks = <int>{};
 
       for (final bw in contentWords) {
         int bestW = 0;
-        int bestTi = 999999;
+        int bestTi = -1;
         for (int ti = 0; ti < tokens.length; ti++) {
           final sw = tokens[ti];
           if (RegExp(r'^\d+$').hasMatch(sw)) continue;
-          if (kStopWords.contains(sw) || kStopWords.contains(stemAr(sw))) continue;
-          if (isCurrToken(sw)) continue;
+          if (isStopWord(sw) || isCurrToken(sw)) continue;
           final sc = wordScore(bw, sw);
           if (sc > bestW) {
             bestW = sc;
@@ -1648,17 +1689,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (bestW > 0) {
           matchedW++;
           totalW += bestW;
-          if (bestTi < earliest) earliest = bestTi;
+          matchedToks.add(bestTi);
         }
       }
 
       if (matchedW == 0) continue;
 
-      final cov = ((matchedW / contentWords.length) * 500).round();
-      int posBonus = 200 - earliest * 30;
-      if (earliest > numIdx) posBonus -= 200;
-
-      int score = totalW + cov + posBonus;
+      final cov = ((matchedW / contentWords.length) * 600).round();
+      int score = 1500 + totalW + cov;
       if (spokenCurr != null) {
         score += b.currency == spokenCurr ? 1500 : -1500;
       }
@@ -1666,18 +1704,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (score > bestScore) {
         bestScore = score;
         bestIdx = i;
+        bestTokens = matchedToks;
       }
     }
-    return bestIdx;
+
+    if (bestIdx == null) return null;
+    return BoxMatch(bestIdx, bestTokens);
   }
 
   Future<void> _process(String raw) async {
-    final t = normNum(raw.trim());
-    if (t.isEmpty) return;
-    final nt = normTxt(t);
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return;
+    final nt = normTxt(trimmed);
     final clean = cleanMatch(nt);
     final tokens = clean.isEmpty ? <String>[] : clean.split(' ');
-    final matchedIdx = _findBoxIndex(nt);
+    final match = _findBoxMatch(clean, tokens);
+    final matchedIdx = match?.index;
+    final matchedToks = match?.tokens ?? <int>{};
 
     if (matchedIdx != null) {
       setState(() {
@@ -1688,8 +1731,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _scrollToBox(matchedIdx);
     }
 
-    final m = RegExp(r'\d+(\.\d+)?').firstMatch(t);
-    if (m == null) {
+    final amt = extractAmount(trimmed);
+    if (amt == null || amt <= 0) {
       if (matchedIdx != null) {
         setState(() => _ctrl.clear());
         final name = matchedIdx == -1
@@ -1697,21 +1740,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             : (matchedIdx == -2 ? 'رئيسي سوري (SYP)' : '${_boxes[matchedIdx].name} (${_boxes[matchedIdx].currency})');
         _snack('تم الانتقال إلى "$name"');
       } else {
-        _snack('لم يتطابق اسم حساب مع: "${raw.trim()}"');
+        _snack('لم يتطابق اسم حساب مع: "$trimmed"');
       }
       return;
     }
 
-    final amt = double.tryParse(m.group(0)!) ?? 0;
-    if (amt <= 0) return;
-
-    final isTransfer = tokens.any((w) => const {'حولت', 'تحويل', 'تصريف', 'حول', 'انقل', 'نقل'}.contains(w));
+    final txClass = classifyTx(clean, tokens, matchedToks);
+    final isTransfer = txClass.incScore == 0 &&
+        txClass.expScore == 0 &&
+        tokens.any((w) => const {'حولت', 'تحويل', 'تصريف'}.contains(w) || const {'حولت', 'تحويل', 'تصريف'}.contains(stemAr(w)));
     if (isTransfer) {
-      await _transferDialog(initAmt: amt, initNote: raw.trim());
+      await _transferDialog(initAmt: amt, initNote: trimmed);
       return;
     }
-
-    final isInc = ['دخل', 'داخل', 'قبضت', 'قبض', 'ايراد', 'مبيعات', 'ربح', 'له', 'وارد', 'استلمت', 'وصلني'].any(nt.contains);
 
     CashBox target;
     if (matchedIdx != null && matchedIdx >= 0) {
@@ -1721,18 +1762,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } else if (_boxes.length == 1) {
       target = _boxes.first;
     } else {
-      _snack('اذكر اسم الحساب قبل المبلغ (سمعت: "${raw.trim()}")');
+      _snack('اذكر اسم الحساب مع العملية (سمعت: "$trimmed")');
       return;
     }
 
     setState(() {
-      target.items.insert(0, TxItem(id: '${DateTime.now().microsecondsSinceEpoch}', title: raw.trim(), amount: amt, isIncome: isInc, date: DateTime.now()));
+      target.items.insert(0, TxItem(id: '${DateTime.now().microsecondsSinceEpoch}', title: trimmed, amount: amt, isIncome: txClass.isIncome, date: DateTime.now()));
       _ctrl.clear();
     });
     _saveData();
-    if (matchedIdx != null && matchedIdx >= 0) {
-      _snack('تم الانتقال والتسجيل في "${target.name} (${target.currency})"');
-    }
+    final kind = txClass.isIncome ? 'دخل' : 'مصروف';
+    _snack('تم تسجيل $kind (${fmtN(amt)} ${target.currency}) في "${target.name}"');
   }
 
   void _syncMeta(TxItem it) {
