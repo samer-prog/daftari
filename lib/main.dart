@@ -1715,23 +1715,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _process(String raw) async {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return;
+    final activeFilter = _filter;
     final nt = normTxt(trimmed);
     final clean = cleanMatch(nt);
     final tokens = clean.isEmpty ? <String>[] : clean.split(' ');
     final match = _findBoxMatch(clean, tokens);
     final matchedIdx = match?.index;
     final matchedToks = match?.tokens ?? <int>{};
+    final amt = extractAmount(trimmed);
 
     if (matchedIdx != null) {
       setState(() {
         _boxIdx = matchedIdx;
-        _filter = 0;
+        if (amt == null || amt <= 0) _filter = 0;
       });
       _saveData();
       _scrollToBox(matchedIdx);
     }
 
-    final amt = extractAmount(trimmed);
     if (amt == null || amt <= 0) {
       if (matchedIdx != null) {
         setState(() => _ctrl.clear());
@@ -1746,12 +1747,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
 
     final txClass = classifyTx(clean, tokens, matchedToks);
-    final isTransfer = txClass.incScore == 0 &&
+    final isTransferWord = txClass.incScore == 0 &&
         txClass.expScore == 0 &&
         tokens.any((w) => const {'حولت', 'تحويل', 'تصريف'}.contains(w) || const {'حولت', 'تحويل', 'تصريف'}.contains(stemAr(w)));
-    if (isTransfer) {
-      await _transferDialog(initAmt: amt, initNote: trimmed);
+    if (isTransferWord || (activeFilter == 3 && txClass.incScore == 0 && txClass.expScore == 0)) {
+      await _transferDialog(initAmt: amt, initNote: RegExp(r'^[\d.,،\s]+$').hasMatch(normNum(trimmed)) ? '' : trimmed);
       return;
+    }
+
+    bool isIncome;
+    if (activeFilter == 1) {
+      isIncome = !(txClass.expScore >= 2 && txClass.incScore == 0);
+    } else if (activeFilter == 2) {
+      isIncome = txClass.incScore >= 2 && txClass.incScore > txClass.expScore;
+    } else {
+      isIncome = txClass.isIncome;
     }
 
     CashBox target;
@@ -1766,12 +1776,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
 
+    final isPureNum = RegExp(r'^[\d.,،\s]+$').hasMatch(normNum(trimmed));
+    final txTitle = isPureNum ? (isIncome ? 'دخل' : 'مصروف') : trimmed;
+
     setState(() {
-      target.items.insert(0, TxItem(id: '${DateTime.now().microsecondsSinceEpoch}', title: trimmed, amount: amt, isIncome: txClass.isIncome, date: DateTime.now()));
+      target.items.insert(0, TxItem(id: '${DateTime.now().microsecondsSinceEpoch}', title: txTitle, amount: amt, isIncome: isIncome, date: DateTime.now()));
       _ctrl.clear();
     });
     _saveData();
-    final kind = txClass.isIncome ? 'دخل' : 'مصروف';
+    final kind = isIncome ? 'دخل' : 'مصروف';
     _snack('تم تسجيل $kind (${fmtN(amt)} ${target.currency}) في "${target.name}"');
   }
 
@@ -2128,6 +2141,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ? const [Color(0xFF8B1E24), Color(0xFFC53030)]
         : (_isMasterSyp ? const [Color(0xFF1A4B7C), Color(0xFF2B6CB0)] : const [Color(0xFF0B4F54), Color(0xFF148277)]);
 
+    final inputLabel = _filter == 1
+        ? (cur == null ? 'أضف دخل: اذكر الحساب والمبلغ...' : 'أضف دخل في ${cur.name} (${cur.currency}) — رقم فقط...')
+        : (_filter == 2
+            ? (cur == null ? 'أضف مصروف: اذكر الحساب والمبلغ...' : 'أضف مصروف في ${cur.name} (${cur.currency}) — رقم فقط...')
+            : (_filter == 3
+                ? 'أدخل مبلغ التحويل...'
+                : (cur == null ? 'اذكر اسم الحساب والعملية...' : 'سجّل في ${cur.name} (${cur.currency})')));
+
+    final sendColor = _filter == 1
+        ? const Color(0xFF1B8A5A)
+        : (_filter == 2 ? const Color(0xFFD64545) : (_filter == 3 ? const Color(0xFF2B6CB0) : null));
+
     return Scaffold(
       appBar: AppBar(
         title: InkWell(
@@ -2365,9 +2390,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           child: SafeArea(
             top: false,
             child: Row(children: [
-              Expanded(child: TextField(controller: _ctrl, onSubmitted: _process, decoration: fieldDec(cur == null ? 'اذكر اسم الحساب والعملية...' : 'سجّل في ${cur.name} (${cur.currency})'))),
+              Expanded(child: TextField(controller: _ctrl, onSubmitted: _process, decoration: fieldDec(inputLabel))),
               const SizedBox(width: 6),
-              IconButton.filledTonal(onPressed: () => _process(_ctrl.text), icon: const Icon(Icons.send)),
+              sendColor != null
+                  ? IconButton.filled(style: IconButton.styleFrom(backgroundColor: sendColor), onPressed: () => _process(_ctrl.text), icon: const Icon(Icons.send))
+                  : IconButton.filledTonal(onPressed: () => _process(_ctrl.text), icon: const Icon(Icons.send)),
               const SizedBox(width: 6),
               IconButton.filled(style: IconButton.styleFrom(backgroundColor: _listening ? Colors.red : kTeal), onPressed: _toggleMic, icon: Icon(_listening ? Icons.stop : Icons.mic)),
             ]),
