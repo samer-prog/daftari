@@ -359,9 +359,6 @@ class CashBox {
   double get totalIncome => items.where((e) => e.isIncome && !e.isTransfer).fold(0.0, (s, e) => s + e.amount);
   double get totalExpense => items.where((e) => !e.isIncome && !e.isTransfer).fold(0.0, (s, e) => s + e.amount);
   double get balance => items.fold(0.0, (s, e) => s + (e.isIncome ? e.amount : -e.amount));
-  double incIn(String t, double r) => conv(totalIncome, currency, t, r);
-  double expIn(String t, double r) => conv(totalExpense, currency, t, r);
-  double balIn(String t, double r) => conv(balance, currency, t, r);
 
   Map<String, dynamic> toJson() => {'name': name, 'currency': currency, 'items': items.map((e) => e.toJson()).toList()};
 
@@ -387,8 +384,6 @@ class Snap {
     required this.totalIncome,
     required this.totalExpense,
   });
-
-  double balIn(String t, double fb) => conv(totalBalance, baseCurrency, t, usdToSypRate > 0 ? usdToSypRate : fb);
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -423,11 +418,10 @@ class BoxEntry {
 }
 
 String statementHtml({
-  required bool isMaster,
+  required bool isPool,
   required String title,
   required String period,
-  required String mode,
-  required String sumCurr,
+  required String curr,
   required double rate,
   required double inc,
   required double exp,
@@ -435,15 +429,15 @@ String statementHtml({
   required double actual,
   required List<CashBox> boxes,
   required List<BoxEntry> entries,
+  required Set<String> internalIds,
   required bool withRecs,
 }) {
-  final fc = mode == kSYP || mode == kUSD;
   final bBuf = StringBuffer();
-  if (isMaster && boxes.isNotEmpty) {
-    bBuf.writeln('<h3>ملخص الحسابات</h3><table><thead><tr><th>الحساب</th><th>العملة</th><th>الدخل</th><th>المصاريف</th><th>الرصيد</th><th>المعادل ($sumCurr)</th></tr></thead><tbody>');
+  if (isPool && boxes.isNotEmpty) {
+    bBuf.writeln('<h3>ملخص الحسابات (${cLabel(curr)})</h3><table><thead><tr><th>الحساب</th><th>الدخل</th><th>المصاريف</th><th>الرصيد</th></tr></thead><tbody>');
     for (final b in boxes) {
       final col = b.balance < 0 ? '#C53030' : '#1B8A5A';
-      bBuf.writeln('<tr><td><b>${esc(b.name)}</b></td><td>${b.currency}</td><td><span dir="ltr">${fmtN(b.totalIncome)} ${b.currency}</span></td><td><span dir="ltr">${fmtN(b.totalExpense)} ${b.currency}</span></td><td style="color:$col;font-weight:bold;"><span dir="ltr">${fmtS(b.balance, b.currency)}</span></td><td style="color:$col;font-weight:bold;"><span dir="ltr">${fmtS(b.balIn(sumCurr, rate), sumCurr)}</span></td></tr>');
+      bBuf.writeln('<tr><td><b>${esc(b.name)}</b></td><td><span dir="ltr">${fmtN(b.totalIncome)} ${b.currency}</span></td><td><span dir="ltr">${fmtN(b.totalExpense)} ${b.currency}</span></td><td style="color:$col;font-weight:bold;"><span dir="ltr">${fmtS(b.balance, b.currency)}</span></td></tr>');
     }
     bBuf.writeln('</tbody></table>');
   }
@@ -451,18 +445,16 @@ String statementHtml({
   final recBuf = StringBuffer();
   int recN = 0;
   if (entries.isEmpty) {
-    rBuf.writeln('<tr><td colspan="${isMaster ? 7 : 6}" style="text-align:center;padding:16px;">لا توجد عمليات</td></tr>');
+    rBuf.writeln('<tr><td colspan="${isPool ? 7 : 6}" style="text-align:center;padding:16px;">لا توجد عمليات</td></tr>');
   } else {
     for (int i = 0; i < entries.length; i++) {
       final b = entries[i].box, it = entries[i].item;
-      final type = it.isTransfer ? (isMaster ? 'تحويل' : (it.isIncome ? 'وارد' : 'صادر')) : (it.isIncome ? 'دخل' : 'مصروف');
+      final isInternal = isPool && it.isTransfer && it.transferGroupId != null && internalIds.contains(it.transferGroupId);
+      final type = isInternal ? 'تحويل داخلي' : (it.isTransfer ? (it.isIncome ? 'تحويل وارد' : 'تحويل صادر') : (it.isIncome ? 'دخل' : 'مصروف'));
       final col = it.isTransfer ? '#2B6CB0' : (it.isIncome ? '#1B8A5A' : '#C53030');
-      final rc = fc ? sumCurr : b.currency;
-      final ra = fc ? conv(it.amount, b.currency, sumCurr, rate) : it.amount;
-      final amtTxt = (it.isTransfer && isMaster) ? '${fmtN(ra)} $rc' : '${it.isIncome ? '+' : '-'}${fmtN(ra)} $rc';
-      final desc = (it.isTransfer && isMaster && !it.isIncome && it.peerBoxName != null) ? 'تحويل: ${b.name} ← ${it.peerBoxName}' : it.title;
+      final amtTxt = isInternal ? '${fmtN(it.amount)} ${b.currency}' : '${it.isIncome ? '+' : '-'}${fmtN(it.amount)} ${b.currency}';
+      final desc = (isInternal && it.peerBoxName != null) ? 'تحويل: ${b.name} ← ${it.peerBoxName}' : it.title;
       final notes = <String>[];
-      if (fc && b.currency != sumCurr) notes.add('الأصل: ${fmtN(it.amount)} ${b.currency}');
       if ((it.note ?? '').trim().isNotEmpty) notes.add(esc(it.note!.trim()));
       final hasR = it.receiptPath != null && File(it.receiptPath!).existsSync();
       if (hasR) notes.add('✓ إيصال');
@@ -476,26 +468,25 @@ String statementHtml({
           }
         } catch (_) {}
       }
-      rBuf.writeln('<tr><td>${i + 1}</td><td><span dir="ltr">${fmtDT(it.date)}</span></td><td><b>${esc(desc)}</b></td>${isMaster ? '<td>${esc(b.name)} (${b.currency})</td>' : ''}<td style="color:$col;font-weight:bold;">$type</td><td style="color:$col;font-weight:bold;"><span dir="ltr">$amtTxt</span></td><td>${notes.isEmpty ? '—' : notes.join('<br/>')}</td></tr>');
+      rBuf.writeln('<tr><td>${i + 1}</td><td><span dir="ltr">${fmtDT(it.date)}</span></td><td><b>${esc(desc)}</b></td>${isPool ? '<td>${esc(b.name)}</td>' : ''}<td style="color:$col;font-weight:bold;">$type</td><td style="color:$col;font-weight:bold;"><span dir="ltr">$amtTxt</span></td><td>${notes.isEmpty ? '—' : notes.join('<br/>')}</td></tr>');
     }
   }
-  final modeTxt = fc ? cLabel(sumCurr) : 'الأصلية ($sumCurr)';
   return '<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"/><style>@page{size:A4;margin:12mm;}*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact;}body{font-family:Tahoma,Arial,sans-serif;direction:rtl;color:#1A2530;font-size:11.5px;margin:0;}.hdr{background:#0F6E6E;color:#fff;padding:14px 16px;border-radius:10px;margin-bottom:12px;display:flex;justify-content:space-between;}.kpis{display:flex;gap:8px;margin-bottom:12px;}.kpi{flex:1;background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;padding:8px;}h3{color:#0B4F54;border-right:4px solid #0F6E6E;padding-right:8px;}table{width:100%;border-collapse:collapse;margin-bottom:12px;font-size:11px;}th{background:#0F6E6E;color:#fff;padding:6px;text-align:right;border:1px solid #0F6E6E;}td{padding:6px;border:1px solid #CBD5E1;vertical-align:top;}.rec{border:1px solid #CBD5E1;border-radius:8px;padding:8px;margin-bottom:8px;page-break-inside:avoid;}.rec img{max-width:100%;max-height:220px;margin-top:4px;}</style></head><body>'
-      '<div class="hdr"><div><div style="font-size:18px;font-weight:bold;">دفتري — كشف حساب</div><div>${esc(title)}</div><div style="font-size:11px;">العملة: $modeTxt</div></div><div style="text-align:left;font-size:11px;"><div>${fmtDT(DateTime.now())}</div><div>الفترة: ${esc(period)}</div><div>1 USD = ${fmtN(rate)} SYP</div></div></div>'
-      '<div class="kpis"><div class="kpi"><small>الدخل</small><br/><b style="color:#1B8A5A;" dir="ltr">${fmtN(inc)} $sumCurr</b></div><div class="kpi"><small>المصاريف</small><br/><b style="color:#C53030;" dir="ltr">${fmtN(exp)} $sumCurr</b></div><div class="kpi"><small>صافي الفترة</small><br/><b dir="ltr">${fmtS(net, sumCurr)}</b></div><div class="kpi"><small>الرصيد الحالي</small><br/><b dir="ltr">${fmtS(actual, sumCurr)}</b></div></div>'
-      '$bBuf<h3>العمليات (${entries.length})</h3><table><thead><tr><th>#</th><th>التاريخ</th><th>البيان</th>${isMaster ? '<th>الحساب</th>' : ''}<th>النوع</th><th>المبلغ</th><th>ملاحظات</th></tr></thead><tbody>$rBuf</tbody></table>${recN > 0 ? '<h3>الإيصالات ($recN)</h3>$recBuf' : ''}</body></html>';
+      '<div class="hdr"><div><div style="font-size:18px;font-weight:bold;">دفتري — كشف حساب</div><div>${esc(title)}</div><div style="font-size:11px;">العملة: ${cLabel(curr)}</div></div><div style="text-align:left;font-size:11px;"><div>${fmtDT(DateTime.now())}</div><div>الفترة: ${esc(period)}</div><div>1 USD = ${fmtN(rate)} SYP</div></div></div>'
+      '<div class="kpis"><div class="kpi"><small>الدخل</small><br/><b style="color:#1B8A5A;" dir="ltr">${fmtN(inc)} $curr</b></div><div class="kpi"><small>المصاريف</small><br/><b style="color:#C53030;" dir="ltr">${fmtN(exp)} $curr</b></div><div class="kpi"><small>صافي الفترة</small><br/><b dir="ltr">${fmtS(net, curr)}</b></div><div class="kpi"><small>الرصيد الحالي</small><br/><b dir="ltr">${fmtS(actual, curr)}</b></div></div>'
+      '$bBuf<h3>العمليات (${entries.length})</h3><table><thead><tr><th>#</th><th>التاريخ</th><th>البيان</th>${isPool ? '<th>الحساب</th>' : ''}<th>النوع</th><th>المبلغ</th><th>ملاحظات</th></tr></thead><tbody>$rBuf</tbody></table>${recN > 0 ? '<h3>الإيصالات ($recN)</h3>$recBuf' : ''}</body></html>';
 }
 
-String compareHtml(List<Snap> snaps, String curr, double fbRate) {
+String compareHtml(List<Snap> snaps, String curr) {
   final rows = StringBuffer();
   for (int i = 0; i < snaps.length; i++) {
-    final s = snaps[i], v = s.balIn(curr, fbRate);
-    final prev = i + 1 < snaps.length ? snaps[i + 1].balIn(curr, fbRate) : null;
+    final s = snaps[i], v = s.totalBalance;
+    final prev = i + 1 < snaps.length ? snaps[i + 1].totalBalance : null;
     final diff = prev != null ? v - prev : null;
     final diffTxt = diff == null ? '—' : '<span dir="ltr">${fmtS(diff, curr)}</span>';
     rows.writeln('<tr><td>${i + 1}</td><td><span dir="ltr">${fmtD(s.date)}</span></td><td>${s.label.isEmpty ? '—' : esc(s.label)}</td><td><span dir="ltr">1\$ = ${fmtN(s.usdToSypRate)}</span></td><td style="font-weight:bold;color:${v < 0 ? '#C53030' : '#1B8A5A'};"><span dir="ltr">${fmtS(v, curr)}</span></td><td>$diffTxt</td></tr>');
   }
-  return '<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"/><style>@page{size:A4;margin:12mm;}body{font-family:Tahoma,Arial,sans-serif;direction:rtl;font-size:11.5px;}table{width:100%;border-collapse:collapse;}th{background:#0F6E6E;color:#fff;padding:6px;text-align:right;}td{padding:6px;border:1px solid #CBD5E1;}</style></head><body><h2>دفتري — مقارنة الأرصدة ($curr)</h2><table><thead><tr><th>#</th><th>التاريخ</th><th>البيان</th><th>الصرف</th><th>المحصلة</th><th>الفرق</th></tr></thead><tbody>$rows</tbody></table></body></html>';
+  return '<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"/><style>@page{size:A4;margin:12mm;}body{font-family:Tahoma,Arial,sans-serif;direction:rtl;font-size:11.5px;}table{width:100%;border-collapse:collapse;}th{background:#0F6E6E;color:#fff;padding:6px;text-align:right;}td{padding:6px;border:1px solid #CBD5E1;}</style></head><body><h2>دفتري — مقارنة الأرصدة (${cLabel(curr)})</h2><table><thead><tr><th>#</th><th>التاريخ</th><th>البيان</th><th>الصرف</th><th>المحصلة</th><th>الفرق</th></tr></thead><tbody>$rows</tbody></table></body></html>';
 }
 
 class HomePage extends StatefulWidget {
@@ -512,22 +503,27 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final _auth = LocalAuthentication();
   final _chipKeys = <int, GlobalKey>{};
 
-  String _baseCurr = kSYP;
   double _rate = 150.0;
-  final List<CashBox> _boxes = [CashBox(name: 'حساب الليرة', currency: kSYP), CashBox(name: 'حساب الدولار', currency: kUSD)];
+  final List<CashBox> _boxes = [CashBox(name: 'حساب الدولار', currency: kUSD), CashBox(name: 'حساب الليرة', currency: kSYP)];
   final List<Snap> _snaps = [];
 
+  // _boxIdx == -1 => رئيسي دولار (USD), _boxIdx == -2 => رئيسي سوري (SYP), >= 0 => حساب فردي
   int _boxIdx = -1, _filter = 0;
   bool _listening = false, _handledSpeech = false, _pendingVoice = false, _loading = true, _useBio = true, _locked = false, _bioOk = false, _noAutoLock = false, _hasLocal = false;
   String? _pin, _recWord, _lastBk;
   String _typedPin = '', _pinErr = '';
   DateTime? _pausedAt;
 
-  bool get _isMaster => _boxIdx == -1;
-  CashBox get _curBox => _boxes[_boxIdx];
-  double get _allInc => _boxes.fold(0.0, (s, b) => s + b.incIn(_baseCurr, _rate));
-  double get _allExp => _boxes.fold(0.0, (s, b) => s + b.expIn(_baseCurr, _rate));
-  double get _allBal => _boxes.fold(0.0, (s, b) => s + b.balIn(_baseCurr, _rate));
+  bool get _isMasterUsd => _boxIdx == -1;
+  bool get _isMasterSyp => _boxIdx == -2;
+  bool get _isMaster => _boxIdx < 0 || _boxIdx >= _boxes.length;
+  CashBox? get _curBox => (_boxIdx >= 0 && _boxIdx < _boxes.length) ? _boxes[_boxIdx] : null;
+  String get _activeCurr => _curBox?.currency ?? (_isMasterSyp ? kSYP : kUSD);
+
+  List<CashBox> _boxesByCurr(String c) => _boxes.where((b) => b.currency == c).toList();
+  double _incByCurr(String c) => _boxesByCurr(c).fold(0.0, (s, b) => s + b.totalIncome);
+  double _expByCurr(String c) => _boxesByCurr(c).fold(0.0, (s, b) => s + b.totalExpense);
+  double _balByCurr(String c) => _boxesByCurr(c).fold(0.0, (s, b) => s + b.balance);
 
   GlobalKey _boxKey(int idx) => _chipKeys.putIfAbsent(idx, () => GlobalKey());
 
@@ -548,13 +544,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _syncHomeWidget() async {
     try {
-      final other = _baseCurr == kUSD ? kSYP : kUSD;
-      final eq = conv(_allBal, _baseCurr, other, _rate);
       await _widgetCh.invokeMethod('updateWidget', {
-        'balance': fmtS(_allBal, _baseCurr),
-        'equiv': '≈ ${fmtS(eq, other)}',
+        'balance': fmtS(_balByCurr(kUSD), kUSD),
+        'equiv': fmtS(_balByCurr(kSYP), kSYP),
         'rate': '1\$ = ${fmtN(_rate)} ل.س',
-        'isNeg': _allBal < 0,
+        'isNeg': _balByCurr(kUSD) < 0,
       });
     } catch (_) {}
   }
@@ -564,10 +558,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     try {
       final ok = await _widgetCh.invokeMethod<bool>('pinWidget') ?? false;
       if (!ok) {
-        _snack('اضغط مطولاً على الشاشة الرئيسية ← التطبيقات المصغرة (Widgets) ← دفتري');
+        _snack('اضغط مطولاً على الشاشة الرئيسية ← التطبيقات المصغرة (Widgets) ← دفتري صوتي');
       }
     } catch (_) {
-      _snack('اضغط مطولاً على الشاشة الرئيسية ← التطبيقات المصغرة (Widgets) ← دفتري');
+      _snack('اضغط مطولاً على الشاشة الرئيسية ← التطبيقات المصغرة (Widgets) ← دفتري صوتي');
     }
   }
 
@@ -591,32 +585,47 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  List<BoxEntry> _entries(bool master) {
-    final res = <BoxEntry>[];
-    if (master) {
-      final outIds = <String>{};
-      for (final b in _boxes) {
-        for (final it in b.items) {
-          if (it.isTransfer && !it.isIncome && it.transferGroupId != null) outIds.add(it.transferGroupId!);
+  Set<String> _internalTransferIds(List<CashBox> pool) {
+    final outIds = <String>{};
+    final inIds = <String>{};
+    for (final b in pool) {
+      for (final it in b.items) {
+        if (it.isTransfer && it.transferGroupId != null) {
+          if (it.isIncome) {
+            inIds.add(it.transferGroupId!);
+          } else {
+            outIds.add(it.transferGroupId!);
+          }
         }
-      }
-      for (final b in _boxes) {
-        for (final it in b.items) {
-          if (it.isTransfer && it.isIncome && it.transferGroupId != null && outIds.contains(it.transferGroupId!)) continue;
-          res.add(BoxEntry(b, it));
-        }
-      }
-      res.sort((a, b) => b.item.date.compareTo(a.item.date));
-    } else {
-      for (final it in _curBox.items) {
-        res.add(BoxEntry(_curBox, it));
       }
     }
+    return outIds.intersection(inIds);
+  }
+
+  List<BoxEntry> _poolEntries(String curr) {
+    final pool = _boxesByCurr(curr);
+    final internalIds = _internalTransferIds(pool);
+    final res = <BoxEntry>[];
+    for (final b in pool) {
+      for (final it in b.items) {
+        if (it.isTransfer && it.isIncome && it.transferGroupId != null && internalIds.contains(it.transferGroupId!)) continue;
+        res.add(BoxEntry(b, it));
+      }
+    }
+    res.sort((a, b) => b.item.date.compareTo(a.item.date));
     return res;
   }
 
+  List<BoxEntry> _currentEntries() {
+    final box = _curBox;
+    if (box != null) {
+      return box.items.map((it) => BoxEntry(box, it)).toList();
+    }
+    return _poolEntries(_isMasterSyp ? kSYP : kUSD);
+  }
+
   List<BoxEntry> get _filtered {
-    final all = _entries(_isMaster);
+    final all = _currentEntries();
     if (_filter == 1) return all.where((e) => e.item.isIncome && !e.item.isTransfer).toList();
     if (_filter == 2) return all.where((e) => !e.item.isIncome && !e.item.isTransfer).toList();
     if (_filter == 3) return all.where((e) => e.item.isTransfer).toList();
@@ -678,7 +687,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       if (_locked && _useBio && bio) {
         Future.delayed(const Duration(milliseconds: 300), _bioUnlock);
-      } else if (_boxIdx >= 0) {
+      } else {
         _scrollToBox(_boxIdx);
       }
     } catch (_) {
@@ -718,14 +727,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (d is Map<String, dynamic>) {
         final ver = (d['dataVersion'] as num?)?.toInt() ?? 1;
         final r = (d['usdToSypRate'] as num?)?.toDouble() ?? 150.0;
+        final hasBoxesKey = d.containsKey('boxes') && d['boxes'] is List;
         final lb = ((d['boxes'] as List?) ?? []).whereType().map((e) => CashBox.fromJson(Map<String, dynamic>.from(e))).toList();
         final ls = ((d['snapshots'] as List?) ?? []).whereType().map((e) => Snap.fromJson(Map<String, dynamic>.from(e))).toList()
           ..sort((a, b) => b.date.compareTo(a.date));
+        int idx = (d['selectedBoxIndex'] as num?)?.toInt() ?? -1;
         if (mounted) {
           setState(() {
-            _baseCurr = (d['baseCurrency'] ?? kSYP).toString().toUpperCase() == kUSD ? kUSD : kSYP;
             _rate = (ver >= 6 && r > 0) ? r : 150.0;
-            if (lb.isNotEmpty) {
+            if (hasBoxesKey) {
               _boxes
                 ..clear()
                 ..addAll(lb);
@@ -733,7 +743,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             _snaps
               ..clear()
               ..addAll(ls);
-            _boxIdx = ((d['selectedBoxIndex'] as num?)?.toInt() ?? -1).clamp(-1, _boxes.length - 1);
+            if (idx < -2 || idx >= _boxes.length) idx = -1;
+            _boxIdx = idx;
           });
         }
       }
@@ -744,8 +755,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     try {
       final f = await _appFile('daftari_data.json');
       await f.writeAsString(jsonEncode({
-        'dataVersion': 6,
-        'baseCurrency': _baseCurr,
+        'dataVersion': 7,
+        'baseCurrency': _isMasterSyp ? kSYP : kUSD,
         'usdToSypRate': _rate,
         'selectedBoxIndex': _boxIdx,
         'boxes': _boxes.map((b) => b.toJson()).toList(),
@@ -876,8 +887,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return {
       'app': 'daftari',
       'createdAt': DateTime.now().toIso8601String(),
-      'dataVersion': 6,
-      'baseCurrency': _baseCurr,
+      'dataVersion': 7,
+      'baseCurrency': _isMasterSyp ? kSYP : kUSD,
       'usdToSypRate': _rate,
       'selectedBoxIndex': _boxIdx,
       'boxes': _boxes.map((b) => b.toJson()).toList(),
@@ -897,7 +908,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
     }
     final lb = ((d['boxes'] as List?) ?? []).whereType().map((e) => CashBox.fromJson(Map<String, dynamic>.from(e))).toList();
-    if (lb.isEmpty) throw Exception('ملف فارغ');
     for (final b in lb) {
       for (final it in b.items) {
         if ((it.receiptPath ?? '').isNotEmpty) {
@@ -909,8 +919,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final ls = ((d['snapshots'] as List?) ?? []).whereType().map((e) => Snap.fromJson(Map<String, dynamic>.from(e))).toList()
       ..sort((a, b) => b.date.compareTo(a.date));
     final r = (d['usdToSypRate'] as num?)?.toDouble() ?? 150.0;
+    int idx = (d['selectedBoxIndex'] as num?)?.toInt() ?? -1;
+    if (idx < -2 || idx >= lb.length) idx = -1;
     setState(() {
-      _baseCurr = (d['baseCurrency'] ?? kSYP).toString().toUpperCase() == kUSD ? kUSD : kSYP;
       _rate = r > 0 ? r : 150.0;
       _boxes
         ..clear()
@@ -918,7 +929,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _snaps
         ..clear()
         ..addAll(ls);
-      _boxIdx = ((d['selectedBoxIndex'] as num?)?.toInt() ?? -1).clamp(-1, _boxes.length - 1);
+      _boxIdx = idx;
       _filter = 0;
     });
     await _saveData();
@@ -1187,29 +1198,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           ),
         );
-    return Row(children: [b(kSYP, 'ليرة سورية (SYP)'), const SizedBox(width: 8), b(kUSD, 'دولار (USD)')]);
+    return Row(children: [b(kUSD, 'دولار (USD)'), const SizedBox(width: 8), b(kSYP, 'ليرة سورية (SYP)')]);
   }
 
   Future<void> _rateDialog() async {
-    String bSel = _baseCurr, boxSel = _isMaster ? _baseCurr : _curBox.currency;
+    final cur = _curBox;
+    String boxSel = cur?.currency ?? kUSD;
     final rC = TextEditingController(text: fmtN(_rate).replaceAll(',', ''));
     await showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (_, st) => AlertDialog(
-          title: const Text('سعر الصرف والعملة'),
+          title: const Text('سعر الصرف (للتحويلات)'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               TextField(controller: rC, autofocus: true, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: fieldDec('سعر الدولار بالليرة', pre: '1\$ = ', suf: 'ل.س')),
-              const SizedBox(height: 12),
-              const Text('عملة الصندوق الرئيسي:', style: TextStyle(fontSize: 12)),
-              const SizedBox(height: 6),
-              _currSwitch(bSel, (v) => st(() => bSel = v)),
-              if (!_isMaster) ...[
+              if (cur != null) ...[
                 const SizedBox(height: 12),
-                Text('عملة "${_curBox.name}":', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                Text('عملة "${cur.name}":', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 6),
                 _currSwitch(boxSel, (v) => st(() => boxSel = v)),
               ],
@@ -1223,8 +1231,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 if (r == null || r <= 0) return;
                 setState(() {
                   _rate = r;
-                  _baseCurr = bSel;
-                  if (!_isMaster) _curBox.currency = boxSel;
+                  if (cur != null) cur.currency = boxSel;
                 });
                 _saveData();
                 Navigator.pop(ctx);
@@ -1239,12 +1246,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _boxDialog({CashBox? edit}) async {
     final nC = TextEditingController(text: edit?.name ?? '');
-    String curr = edit?.currency ?? kSYP;
+    String curr = edit?.currency ?? (_isMasterSyp ? kSYP : kUSD);
     await showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (_, st) => AlertDialog(
-          title: Text(edit == null ? 'حساب جديد' : 'تعديل الحساب'),
+          title: Text(edit == null ? 'إضافة صفحة حساب جديد' : 'تعديل صفحة الحساب'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -1281,11 +1288,81 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _confirmDeleteBox(int idx) async {
+    if (idx < 0 || idx >= _boxes.length) return;
+    final target = _boxes[idx];
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('حذف صفحة الحساب'),
+        content: Text('هل تريد حذف حساب "${target.name}" (${target.currency}) نهائياً؟\n\nسيتم حذف جميع العمليات المسجّلة بداخله (${target.items.length} عملية).'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: const Color(0xFFD64545)),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('حذف نهائي'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) {
+      final fallbackMaster = target.currency == kSYP ? -2 : -1;
+      setState(() {
+        _boxes.removeAt(idx);
+        if (_boxIdx == idx) {
+          _boxIdx = fallbackMaster;
+        } else if (_boxIdx > idx) {
+          _boxIdx--;
+        }
+        _filter = 0;
+      });
+      await _saveData();
+      _scrollToBox(_boxIdx);
+      _snack('تم حذف حساب "${target.name}"');
+    }
+  }
+
+  Future<void> _boxOptionsSheet(int idx) async {
+    if (idx < 0 || idx >= _boxes.length) return;
+    final b = _boxes[idx];
+    await showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (sCtx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: Text('${b.name} (${b.currency})', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            ),
+            ListTile(
+              leading: const Icon(Icons.edit, color: kTeal),
+              title: const Text('تعديل اسم وعملة الحساب'),
+              onTap: () {
+                Navigator.pop(sCtx);
+                _boxDialog(edit: b);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_forever, color: Colors.red),
+              title: const Text('حذف صفحة الحساب', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+              onTap: () {
+                Navigator.pop(sCtx);
+                _confirmDeleteBox(idx);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _transferDialog({double? initAmt, String? initNote}) async {
     if (_boxes.length < 2) {
-      final oc = _boxes.first.currency == kUSD ? kSYP : kUSD;
-      setState(() => _boxes.add(CashBox(name: oc == kSYP ? 'حساب الليرة' : 'حساب الدولار', currency: oc)));
-      _saveData();
+      _snack('تحتاج لحسابين على الأقل لإجراء تحويل');
+      return;
     }
     int fIdx = _isMaster ? 0 : _boxIdx.clamp(0, _boxes.length - 1);
     int tIdx = fIdx == 0 ? 1 : 0;
@@ -1362,8 +1439,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _pdfSheet() async {
-    bool all = _isMaster, withRecs = false;
-    String pCurr = _isMaster ? _baseCurr : _curBox.currency;
+    final cur = _curBox;
+    int scope = cur != null ? 0 : (_isMasterSyp ? 2 : 1);
+    bool withRecs = false;
     int period = 0;
     DateTime cStart = DateTime.now().subtract(const Duration(days: 30)), cEnd = DateTime.now();
 
@@ -1395,14 +1473,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               e = DateTime(cEnd.year, cEnd.month, cEnd.day, 23, 59, 59);
               pLbl = '${fmtD(s)} - ${fmtD(e)}';
             }
-            var list = _entries(all);
-            if (s != null && e != null) list = list.where((x) => !x.item.date.isBefore(s!) && !x.item.date.isAfter(e!)).toList();
-            final sc = (pCurr == kSYP || pCurr == kUSD) ? pCurr : (all ? _baseCurr : _curBox.currency);
+
+            final isPool = scope != 0 || cur == null;
+            final curr = !isPool ? cur!.currency : (scope == 2 ? kSYP : kUSD);
+            final poolBoxes = !isPool ? [cur!] : _boxesByCurr(curr);
+            final internalIds = isPool ? _internalTransferIds(poolBoxes) : <String>{};
+            var list = !isPool ? cur!.items.map((it) => BoxEntry(cur, it)).toList() : _poolEntries(curr);
+            if (s != null && e != null) {
+              list = list.where((x) => !x.item.date.isBefore(s!) && !x.item.date.isAfter(e!)).toList();
+            }
+
             double inc = 0, exp = 0, net = 0;
             for (final x in list) {
-              final v = conv(x.item.amount, x.box.currency, sc, _rate);
+              final v = x.item.amount;
               if (x.item.isTransfer) {
-                if (!all) net += x.item.isIncome ? v : -v;
+                final isInt = isPool && x.item.transferGroupId != null && internalIds.contains(x.item.transferGroupId);
+                if (!isInt) net += x.item.isIncome ? v : -v;
               } else if (x.item.isIncome) {
                 inc += v;
                 net += v;
@@ -1411,9 +1497,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 net -= v;
               }
             }
-            final act = all ? _boxes.fold(0.0, (a, b) => a + b.balIn(sc, _rate)) : _curBox.balIn(sc, _rate);
-            final ttl = all ? 'التقرير الشامل — الصندوق الرئيسي' : 'كشف حساب: ${_curBox.name}';
-            _runPdf(statementHtml(isMaster: all, title: ttl, period: pLbl, mode: pCurr, sumCurr: sc, rate: _rate, inc: inc, exp: exp, net: net, actual: act, boxes: _boxes, entries: list, withRecs: withRecs), 'daftari_$sc', ttl, share);
+            final act = !isPool ? cur!.balance : _balByCurr(curr);
+            final ttl = !isPool ? 'كشف حساب: ${cur!.name}' : (curr == kUSD ? 'الصفحة الرئيسية — حسابات الدولار (USD)' : 'الصفحة الرئيسية — حسابات السوري (SYP)');
+            _runPdf(
+              statementHtml(isPool: isPool, title: ttl, period: pLbl, curr: curr, rate: _rate, inc: inc, exp: exp, net: net, actual: act, boxes: poolBoxes, entries: list, internalIds: internalIds, withRecs: withRecs),
+              'daftari_$curr',
+              ttl,
+              share,
+            );
           }
 
           return SafeArea(
@@ -1425,17 +1516,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 children: [
                   const Text('تصدير كشف حساب PDF', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 10),
-                  if (!_isMaster)
-                    Wrap(spacing: 6, children: [
-                      ChoiceChip(label: Text(_curBox.name), selected: !all, onSelected: (_) => st(() => all = false)),
-                      ChoiceChip(label: const Text('كل الحسابات'), selected: all, onSelected: (_) => st(() => all = true)),
-                    ]),
-                  const SizedBox(height: 8),
-                  const Text('عملة الملف:', style: TextStyle(fontSize: 12)),
+                  const Text('نطاق الكشف:', style: TextStyle(fontSize: 12)),
                   Wrap(spacing: 6, children: [
-                    ChoiceChip(label: const Text('ليرة سورية'), selected: pCurr == kSYP, onSelected: (_) => st(() => pCurr = kSYP)),
-                    ChoiceChip(label: const Text('دولار'), selected: pCurr == kUSD, onSelected: (_) => st(() => pCurr = kUSD)),
-                    ChoiceChip(label: const Text('الأصلية'), selected: pCurr == 'ORIG', onSelected: (_) => st(() => pCurr = 'ORIG')),
+                    if (cur != null) ChoiceChip(label: Text('${cur.name} (${cur.currency})'), selected: scope == 0, onSelected: (_) => st(() => scope = 0)),
+                    ChoiceChip(label: const Text('كل حسابات الدولار (USD)'), selected: scope == 1, onSelected: (_) => st(() => scope = 1)),
+                    ChoiceChip(label: const Text('كل حسابات السوري (SYP)'), selected: scope == 2, onSelected: (_) => st(() => scope = 2)),
                   ]),
                   const SizedBox(height: 8),
                   const Text('الفترة:', style: TextStyle(fontSize: 12)),
@@ -1479,11 +1564,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final tokens = clean.split(' ');
     if (tokens.isEmpty) return null;
 
-    for (final m in const ['الصندوق الرييسي', 'صندوق رييسي', 'الحساب الرييسي', 'الرييسي', 'رييسي']) {
-      if (clean == m || clean.startsWith('$m ')) return -1;
+    final (spokenCurr, currPos) = detectCurrPos(clean, tokens);
+
+    if (clean == 'صفحه سوري' || clean == 'الصفحه سوري' || clean == 'صفحه السوري' || clean == 'سوري رييسي' || clean == 'السوري الرييسي' || clean == 'صفحه الليره') {
+      return -2;
+    }
+    if (tokens.any((w) => const {'الرييسي', 'رييسي', 'الرييسيه', 'رييسيه'}.contains(w))) {
+      return spokenCurr == kSYP ? -2 : -1;
     }
 
-    final (spokenCurr, currPos) = detectCurrPos(clean, tokens);
     int numIdx = 999999;
     for (int i = 0; i < tokens.length; i++) {
       if (RegExp(r'^\d+$').hasMatch(tokens[i])) {
@@ -1603,7 +1692,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (m == null) {
       if (matchedIdx != null) {
         setState(() => _ctrl.clear());
-        final name = matchedIdx == -1 ? 'الصندوق الرئيسي' : '${_boxes[matchedIdx].name} (${_boxes[matchedIdx].currency})';
+        final name = matchedIdx == -1
+            ? 'رئيسي دولار (USD)'
+            : (matchedIdx == -2 ? 'رئيسي سوري (SYP)' : '${_boxes[matchedIdx].name} (${_boxes[matchedIdx].currency})');
         _snack('تم الانتقال إلى "$name"');
       } else {
         _snack('لم يتطابق اسم حساب مع: "${raw.trim()}"');
@@ -1625,8 +1716,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     CashBox target;
     if (matchedIdx != null && matchedIdx >= 0) {
       target = _boxes[matchedIdx];
-    } else if (!_isMaster) {
-      target = _curBox;
+    } else if (_curBox != null) {
+      target = _curBox!;
     } else if (_boxes.length == 1) {
       target = _boxes.first;
     } else {
@@ -1776,6 +1867,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _snapDialog() async {
     DateTime d = DateTime.now();
+    String snapCurr = _activeCurr;
     final lC = TextEditingController();
     await showDialog(
       context: context,
@@ -1783,6 +1875,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         builder: (bCtx, st) => AlertDialog(
           title: const Text('حفظ الرصيد بتاريخ'),
           content: Column(mainAxisSize: MainAxisSize.min, children: [
+            _currSwitch(snapCurr, (v) => st(() => snapCurr = v)),
+            const SizedBox(height: 8),
+            Text('الرصيد الحالي: ${fmtS(_balByCurr(snapCurr), snapCurr)}', style: const TextStyle(fontWeight: FontWeight.bold, color: kTeal)),
             ListTile(
               leading: const Icon(Icons.calendar_today),
               title: Text(fmtD(d)),
@@ -1798,12 +1893,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             FilledButton(
               onPressed: () {
                 setState(() {
-                  _snaps.add(Snap(id: '${DateTime.now().microsecondsSinceEpoch}', date: d, label: lC.text.trim(), baseCurrency: _baseCurr, usdToSypRate: _rate, totalBalance: _allBal, totalIncome: _allInc, totalExpense: _allExp));
+                  _snaps.add(Snap(
+                    id: '${DateTime.now().microsecondsSinceEpoch}',
+                    date: d,
+                    label: lC.text.trim(),
+                    baseCurrency: snapCurr,
+                    usdToSypRate: _rate,
+                    totalBalance: _balByCurr(snapCurr),
+                    totalIncome: _incByCurr(snapCurr),
+                    totalExpense: _expByCurr(snapCurr),
+                  ));
                   _snaps.sort((a, b) => b.date.compareTo(a.date));
                 });
                 _saveData();
                 Navigator.pop(ctx);
-                _snack('تم حفظ الرصيد');
+                _snack('تم حفظ رصيد $snapCurr');
               },
               child: const Text('حفظ'),
             ),
@@ -1814,59 +1918,65 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _compareSheet() async {
-    String vc = _baseCurr;
+    String vc = _activeCurr;
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       builder: (sCtx) => StatefulBuilder(
-        builder: (_, st) => SafeArea(
-          child: SizedBox(
-            height: MediaQuery.of(context).size.height * 0.7,
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(children: [
-                Row(children: [
-                  const Expanded(child: Text('مقارنة الأرصدة', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold))),
-                  TextButton(onPressed: () => st(() => vc = vc == kSYP ? kUSD : kSYP), child: Text('عرض: $vc')),
-                  if (_snaps.isNotEmpty)
-                    IconButton(
-                      icon: const Icon(Icons.picture_as_pdf, color: Colors.red),
-                      onPressed: () {
-                        Navigator.pop(sCtx);
-                        _runPdf(compareHtml(_snaps, vc, _rate), 'daftari_cmp_$vc', 'مقارنة الأرصدة', true);
-                      },
-                    ),
+        builder: (_, st) {
+          final list = _snaps.where((s) => s.baseCurrency == vc).toList();
+          return SafeArea(
+            child: SizedBox(
+              height: MediaQuery.of(context).size.height * 0.7,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(children: [
+                  Row(children: [
+                    const Expanded(child: Text('مقارنة الأرصدة', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold))),
+                    ChoiceChip(label: const Text('USD'), selected: vc == kUSD, onSelected: (_) => st(() => vc = kUSD)),
+                    const SizedBox(width: 6),
+                    ChoiceChip(label: const Text('SYP'), selected: vc == kSYP, onSelected: (_) => st(() => vc = kSYP)),
+                    if (list.isNotEmpty)
+                      IconButton(
+                        icon: const Icon(Icons.picture_as_pdf, color: Colors.red),
+                        onPressed: () {
+                          Navigator.pop(sCtx);
+                          _runPdf(compareHtml(list, vc), 'daftari_cmp_$vc', 'مقارنة الأرصدة ($vc)', true);
+                        },
+                      ),
+                  ]),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: list.isEmpty
+                        ? Center(child: Text('لا توجد أرصدة محفوظة لعملة $vc'))
+                        : ListView.builder(
+                            itemCount: list.length,
+                            itemBuilder: (_, i) {
+                              final s = list[i], v = s.totalBalance;
+                              final diff = i + 1 < list.length ? v - list[i + 1].totalBalance : null;
+                              return Card(
+                                child: ListTile(
+                                  title: Text('${fmtD(s.date)} ${s.label}'),
+                                  subtitle: Text('1\$ = ${fmtN(s.usdToSypRate)} ل.س'),
+                                  trailing: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.end, children: [
+                                    Directionality(textDirection: TextDirection.ltr, child: Text(fmtS(v, vc), style: TextStyle(fontWeight: FontWeight.bold, color: v < 0 ? Colors.red : const Color(0xFF1B8A5A)))),
+                                    if (diff != null) Directionality(textDirection: TextDirection.ltr, child: Text('الفرق: ${fmtS(diff, vc)}', style: const TextStyle(fontSize: 11))),
+                                  ]),
+                                  onLongPress: () {
+                                    setState(() => _snaps.removeWhere((x) => x.id == s.id));
+                                    _saveData();
+                                    st(() {});
+                                  },
+                                ),
+                              );
+                            },
+                          ),
+                  ),
                 ]),
-                Expanded(
-                  child: _snaps.isEmpty
-                      ? const Center(child: Text('لا توجد أرصدة محفوظة'))
-                      : ListView.builder(
-                          itemCount: _snaps.length,
-                          itemBuilder: (_, i) {
-                            final s = _snaps[i], v = s.balIn(vc, _rate);
-                            final diff = i + 1 < _snaps.length ? v - _snaps[i + 1].balIn(vc, _rate) : null;
-                            return Card(
-                              child: ListTile(
-                                title: Text('${fmtD(s.date)} ${s.label}'),
-                                subtitle: Text('1\$ = ${fmtN(s.usdToSypRate)} ل.س'),
-                                trailing: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.end, children: [
-                                  Directionality(textDirection: TextDirection.ltr, child: Text(fmtS(v, vc), style: TextStyle(fontWeight: FontWeight.bold, color: v < 0 ? Colors.red : const Color(0xFF1B8A5A)))),
-                                  if (diff != null) Directionality(textDirection: TextDirection.ltr, child: Text('الفرق: ${fmtS(diff, vc)}', style: const TextStyle(fontSize: 11))),
-                                ]),
-                                onLongPress: () {
-                                  setState(() => _snaps.removeAt(i));
-                                  _saveData();
-                                  st(() {});
-                                },
-                              ),
-                            );
-                          },
-                        ),
-                ),
-              ]),
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -1966,13 +2076,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (_loading) return const Scaffold(body: Center(child: CircularProgressIndicator()));
     if (_locked) return _lockScreen();
 
-    final dCurr = _isMaster ? _baseCurr : _curBox.currency;
-    final dBal = _isMaster ? _allBal : _curBox.balance;
-    final dInc = _isMaster ? _allInc : _curBox.totalIncome;
-    final dExp = _isMaster ? _allExp : _curBox.totalExpense;
-    final oCurr = dCurr == kUSD ? kSYP : kUSD;
-    final eq = conv(dBal, dCurr, oCurr, _rate);
+    final cur = _curBox;
+    final dCurr = _activeCurr;
+    final dBal = cur != null ? cur.balance : _balByCurr(dCurr);
+    final dInc = cur != null ? cur.totalIncome : _incByCurr(dCurr);
+    final dExp = cur != null ? cur.totalExpense : _expByCurr(dCurr);
+    final poolCount = _boxesByCurr(dCurr).length;
     final entries = _filtered;
+
+    final cardColors = dBal < 0
+        ? const [Color(0xFF8B1E24), Color(0xFFC53030)]
+        : (_isMasterSyp ? const [Color(0xFF1A4B7C), Color(0xFF2B6CB0)] : const [Color(0xFF0B4F54), Color(0xFF148277)]);
 
     return Scaffold(
       appBar: AppBar(
@@ -1984,6 +2098,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ]),
         ),
         actions: [
+          if (cur != null)
+            IconButton(
+              tooltip: 'حذف صفحة الحساب',
+              onPressed: () => _confirmDeleteBox(_boxIdx),
+              icon: const Icon(Icons.delete_outline, color: Color(0xFFD64545)),
+            ),
           if (_pin != null) IconButton(onPressed: () => setState(() => _locked = true), icon: const Icon(Icons.lock)),
           IconButton(onPressed: _securitySheet, icon: const Icon(Icons.security, color: kTeal)),
           IconButton(onPressed: _pdfSheet, icon: const Icon(Icons.picture_as_pdf, color: Color(0xFFD64545))),
@@ -1992,22 +2112,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               if (v == 'widget') _pinHomeWidget();
               if (v == 'rate') _rateDialog();
               if (v == 'tr') _transferDialog();
-              if (v == 'edit' && !_isMaster) _boxDialog(edit: _curBox);
-              if (v == 'del' && !_isMaster && _boxes.length > 1) {
-                setState(() {
-                  _boxes.removeAt(_boxIdx);
-                  _boxIdx = -1;
-                });
-                _saveData();
-                _scrollToBox(-1);
-              }
+              if (v == 'edit' && cur != null) _boxDialog(edit: cur);
+              if (v == 'del' && cur != null) _confirmDeleteBox(_boxIdx);
             },
             itemBuilder: (_) => [
               const PopupMenuItem(value: 'widget', child: Text('إضافة اختصار الشاشة الرئيسية (Widget)')),
               const PopupMenuItem(value: 'rate', child: Text('تعديل سعر الصرف')),
               const PopupMenuItem(value: 'tr', child: Text('تحويل بين الحسابات')),
-              if (!_isMaster) const PopupMenuItem(value: 'edit', child: Text('تعديل اسم وعملة الحساب')),
-              if (!_isMaster && _boxes.length > 1) const PopupMenuItem(value: 'del', child: Text('حذف الحساب', style: TextStyle(color: Colors.red))),
+              if (cur != null) const PopupMenuItem(value: 'edit', child: Text('تعديل اسم وعملة الحساب')),
+              if (cur != null) const PopupMenuItem(value: 'del', child: Text('حذف صفحة الحساب', style: TextStyle(color: Colors.red))),
             ],
           ),
         ],
@@ -2021,8 +2134,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             child: Row(children: [
               ChoiceChip(
                 key: _boxKey(-1),
-                label: Text('الرئيسي (${fmtS(_allBal, _baseCurr)})'),
-                selected: _isMaster,
+                label: Text('رئيسي دولار (${fmtS(_balByCurr(kUSD), kUSD)})'),
+                selected: _isMasterUsd,
                 onSelected: (_) {
                   setState(() {
                     _boxIdx = -1;
@@ -2032,20 +2145,37 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   _scrollToBox(-1);
                 },
               ),
+              const SizedBox(width: 8),
+              ChoiceChip(
+                key: _boxKey(-2),
+                label: Text('رئيسي سوري (${fmtS(_balByCurr(kSYP), kSYP)})'),
+                selected: _isMasterSyp,
+                onSelected: (_) {
+                  setState(() {
+                    _boxIdx = -2;
+                    _filter = 0;
+                  });
+                  _saveData();
+                  _scrollToBox(-2);
+                },
+              ),
               for (int idx = 0; idx < _boxes.length; idx++) ...[
                 const SizedBox(width: 8),
-                ChoiceChip(
-                  key: _boxKey(idx),
-                  label: Text('${_boxes[idx].name} (${fmtS(_boxes[idx].balance, _boxes[idx].currency)})'),
-                  selected: _boxIdx == idx,
-                  onSelected: (_) {
-                    setState(() {
-                      _boxIdx = idx;
-                      _filter = 0;
-                    });
-                    _saveData();
-                    _scrollToBox(idx);
-                  },
+                GestureDetector(
+                  onLongPress: () => _boxOptionsSheet(idx),
+                  child: ChoiceChip(
+                    key: _boxKey(idx),
+                    label: Text('${_boxes[idx].name} (${fmtS(_boxes[idx].balance, _boxes[idx].currency)})'),
+                    selected: _boxIdx == idx,
+                    onSelected: (_) {
+                      setState(() {
+                        _boxIdx = idx;
+                        _filter = 0;
+                      });
+                      _saveData();
+                      _scrollToBox(idx);
+                    },
+                  ),
                 ),
               ],
               const SizedBox(width: 8),
@@ -2057,31 +2187,63 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           margin: const EdgeInsets.fromLTRB(14, 4, 14, 8),
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            gradient: LinearGradient(colors: dBal < 0 ? const [Color(0xFF8B1E24), Color(0xFFC53030)] : const [Color(0xFF0B4F54), Color(0xFF148277)]),
+            gradient: LinearGradient(colors: cardColors),
             borderRadius: BorderRadius.circular(20),
           ),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              Flexible(child: Text(_isMaster ? 'الصندوق الرئيسي' : _curBox.name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
-              InkWell(
-                onTap: () {
-                  if (_isMaster) {
-                    setState(() => _baseCurr = _baseCurr == kSYP ? kUSD : kSYP);
-                    _saveData();
-                  } else {
-                    _boxDialog(edit: _curBox);
-                  }
-                },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(12)),
-                  child: Text(_isMaster ? 'تبديل لـ $oCurr ⇄' : 'العملة: $dCurr ✎', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+              Flexible(
+                child: Text(
+                  cur != null ? cur.name : (_isMasterSyp ? 'الصفحة الرئيسية — سوري (SYP)' : 'الصفحة الرئيسية — دولار (USD)'),
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
                 ),
               ),
+              Row(mainAxisSize: MainAxisSize.min, children: [
+                InkWell(
+                  onTap: () {
+                    if (cur == null) {
+                      final nxt = _isMasterSyp ? -1 : -2;
+                      setState(() {
+                        _boxIdx = nxt;
+                        _filter = 0;
+                      });
+                      _saveData();
+                      _scrollToBox(nxt);
+                    } else {
+                      _boxDialog(edit: cur);
+                    }
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(12)),
+                    child: Text(
+                      cur == null ? (_isMasterSyp ? 'صفحة الدولار ⇄' : 'صفحة السوري ⇄') : 'العملة: $dCurr ✎',
+                      style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ),
+                if (cur != null) ...[
+                  const SizedBox(width: 6),
+                  InkWell(
+                    onTap: () => _confirmDeleteBox(_boxIdx),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(color: const Color(0x55FF3B30), borderRadius: BorderRadius.circular(12)),
+                      child: const Row(mainAxisSize: MainAxisSize.min, children: [
+                        Icon(Icons.delete_outline, color: Colors.white, size: 13),
+                        SizedBox(width: 2),
+                        Text('حذف', style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+                      ]),
+                    ),
+                  ),
+                ],
+              ]),
             ]),
             const SizedBox(height: 6),
             Directionality(textDirection: TextDirection.ltr, child: FittedBox(child: Text(fmtS(dBal, dCurr), style: const TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.bold)))),
-            Directionality(textDirection: TextDirection.ltr, child: Text('≈ ${fmtS(eq, oCurr)}', style: const TextStyle(color: Colors.white70, fontSize: 12))),
+            if (cur == null)
+              Text('مجموع $poolCount ${poolCount == 1 ? 'حساب' : 'حسابات'} بعملة ${cLabel(dCurr)} فقط', style: const TextStyle(color: Colors.white70, fontSize: 11.5)),
             const SizedBox(height: 8),
             Row(children: [
               Expanded(child: Text('الدخل: ${fmtN(dInc)} $dCurr', style: const TextStyle(color: Color(0xFF9AE6B4), fontSize: 12, fontWeight: FontWeight.bold))),
@@ -2092,7 +2254,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               for (final a in [
                 (Icons.swap_horiz, 'تحويل', () { _transferDialog(); }),
                 (Icons.bookmark_add, 'حفظ', () { _snapDialog(); }),
-                (Icons.compare_arrows, 'مقارنة (${_snaps.length})', () { _compareSheet(); }),
+                (Icons.compare_arrows, 'مقارنة (${_snaps.where((s) => s.baseCurrency == dCurr).length})', () { _compareSheet(); }),
                 (Icons.picture_as_pdf, 'PDF', () { _pdfSheet(); }),
               ])
                 Expanded(
@@ -2163,7 +2325,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           child: SafeArea(
             top: false,
             child: Row(children: [
-              Expanded(child: TextField(controller: _ctrl, onSubmitted: _process, decoration: fieldDec(_isMaster ? 'سجّل عملية أو تحويل...' : 'سجّل في ${_curBox.name} (${_curBox.currency})'))),
+              Expanded(child: TextField(controller: _ctrl, onSubmitted: _process, decoration: fieldDec(cur == null ? 'اذكر اسم الحساب والعملية...' : 'سجّل في ${cur.name} (${cur.currency})'))),
               const SizedBox(width: 6),
               IconButton.filledTonal(onPressed: () => _process(_ctrl.text), icon: const Icon(Icons.send)),
               const SizedBox(width: 6),
