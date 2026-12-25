@@ -38,15 +38,19 @@ jobs:
         with:
           channel: 'stable'
           cache: true
-      - name: Generate Android files with Mic, Biometric and 1x1 Home Widget
+      - name: Generate Android files with Pro Icon, Arabic Name and Standard 1x1 Widget
         run: |
           flutter create --platforms=android .
+          python3 -m pip install -q pillow || true
           python3 - << 'EOF'
           import glob, os, re
 
+          # 1. Update AndroidManifest.xml (Arabic label + permissions + widget)
           mpath = "android/app/src/main/AndroidManifest.xml"
           with open(mpath, "r", encoding="utf-8") as f:
               c = f.read()
+
+          c = re.sub(r'android:label="[^"]*"', 'android:label="دفتري"', c, count=1)
 
           perms = (
               '    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n'
@@ -83,7 +87,79 @@ jobs:
           with open(mpath, "w", encoding="utf-8") as f:
               f.write(c)
 
+          # 2. Generate high-res professional Daftari launcher icons (all standard Android densities)
           res_base = "android/app/src/main/res"
+          try:
+              from PIL import Image, ImageDraw
+              def draw_pro_icon(size):
+                  img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+                  d = ImageDraw.Draw(img)
+                  # Smooth diagonal teal gradient rounded square background
+                  bg = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+                  bp = bg.load()
+                  for y in range(size):
+                      for x in range(size):
+                          t = (x + y) / (2.0 * max(size - 1, 1))
+                          r = int(8 + (22 - 8) * t)
+                          g = int(68 + (142 - 68) * t)
+                          b = int(74 + (130 - 74) * t)
+                          bp[x, y] = (r, g, b, 255)
+                  mask = Image.new("L", (size, size), 0)
+                  md = ImageDraw.Draw(mask)
+                  rad = int(size * 0.22)
+                  md.rounded_rectangle([0, 0, size - 1, size - 1], radius=rad, fill=255)
+                  img.paste(bg, (0, 0), mask)
+
+                  # Subtle outer gold/mint ring
+                  d.rounded_rectangle(
+                      [int(size * 0.05), int(size * 0.05), int(size * 0.95), int(size * 0.95)],
+                      radius=int(size * 0.19),
+                      outline=(246, 211, 101, 175),
+                      width=max(1, int(size * 0.025))
+                  )
+
+                  # Modern ledger/notebook emblem
+                  lx0, ly0, lx1, ly1 = int(size * 0.26), int(size * 0.20), int(size * 0.76), int(size * 0.80)
+                  d.rounded_rectangle(
+                      [lx0, ly0, lx1, ly1],
+                      radius=int(size * 0.07),
+                      fill=(255, 255, 255, 245)
+                  )
+                  # Spine accent bar
+                  d.rounded_rectangle(
+                      [lx0, ly0, int(size * 0.35), ly1],
+                      radius=int(size * 0.04),
+                      fill=(246, 196, 83, 255)
+                  )
+                  # Ledger lines
+                  line_col = (15, 110, 110, 220)
+                  lw = max(2, int(size * 0.042))
+                  for frac in (0.36, 0.50, 0.64):
+                      yy = int(size * frac)
+                      d.line([(int(size * 0.42), yy), (int(size * 0.69), yy)], fill=line_col, width=lw)
+
+                  # Small green checkmark/accent dot on bottom right
+                  cx, cy, cr = int(size * 0.72), int(size * 0.72), int(size * 0.13)
+                  d.ellipse([cx - cr, cy - cr, cx + cr, cy + cr], fill=(27, 138, 90, 255), outline=(255, 255, 255, 255), width=max(1, int(size * 0.025)))
+                  return img
+
+              densities = {
+                  "mipmap-mdpi": 48,
+                  "mipmap-hdpi": 72,
+                  "mipmap-xhdpi": 96,
+                  "mipmap-xxhdpi": 144,
+                  "mipmap-xxxhdpi": 192,
+              }
+              for folder, px in densities.items():
+                  fdir = os.path.join(res_base, folder)
+                  os.makedirs(fdir, exist_ok=True)
+                  icon = draw_pro_icon(px)
+                  icon.save(os.path.join(fdir, "ic_launcher.png"))
+                  icon.save(os.path.join(fdir, "ic_launcher_round.png"))
+          except Exception as e:
+              print("Icon gen warning:", e)
+
+          # 3. Standard-size 1x1 Widget resources
           for sub in ("drawable", "layout", "xml"):
               os.makedirs(os.path.join(res_base, sub), exist_ok=True)
 
@@ -95,15 +171,15 @@ jobs:
           </shape>''',
               "drawable/ic_daftari_mic.xml": '''<?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="14dp" android:height="14dp"
+              android:width="16dp" android:height="16dp"
               android:viewportWidth="24" android:viewportHeight="24">
               <path android:fillColor="#FFFFFF"
                   android:pathData="M12,14c1.66,0 3,-1.34 3,-3V5c0,-1.66 -1.34,-3 -3,-3S9,3.34 9,5v6c0,1.66 1.34,3 3,3zM17.3,11c0,3 -2.54,5.1 -5.3,5.1S6.7,14 6.7,11H5c0,3.41 2.72,6.23 6,6.72V21h2v-3.28c3.28,-0.49 6,-3.31 6,-6.72h-1.7z" />
           </vector>''',
               "xml/daftari_widget_info.xml": '''<?xml version="1.0" encoding="utf-8"?>
           <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-              android:minWidth="40dp"
-              android:minHeight="40dp"
+              android:minWidth="48dp"
+              android:minHeight="48dp"
               android:targetCellWidth="1"
               android:targetCellHeight="1"
               android:updatePeriodMillis="0"
@@ -117,10 +193,10 @@ jobs:
               android:layout_height="match_parent"
               android:gravity="center"
               android:orientation="vertical"
-              android:padding="2dp">
+              android:padding="1dp">
               <FrameLayout
-                  android:layout_width="54dp"
-                  android:layout_height="54dp">
+                  android:layout_width="58dp"
+                  android:layout_height="58dp">
                   <ImageView
                       android:layout_width="match_parent"
                       android:layout_height="match_parent"
@@ -133,7 +209,7 @@ jobs:
                       android:layout_gravity="bottom|end"
                       android:background="@drawable/daftari_badge_bg"
                       android:contentDescription="صوت"
-                      android:padding="4dp"
+                      android:padding="3dp"
                       android:src="@drawable/ic_daftari_mic" />
               </FrameLayout>
               <TextView
@@ -141,7 +217,7 @@ jobs:
                   android:layout_height="wrap_content"
                   android:ellipsize="end"
                   android:maxLines="1"
-                  android:paddingTop="2dp"
+                  android:paddingTop="1dp"
                   android:shadowColor="#B3000000"
                   android:shadowDx="0"
                   android:shadowDy="1"
@@ -155,6 +231,7 @@ jobs:
               with open(os.path.join(res_base, rel), "w", encoding="utf-8") as f:
                   f.write(body.strip() + "\n")
 
+          # 4. Write MainActivity.kt and DaftariWidgetProvider.kt
           kt_files = glob.glob("android/app/src/main/kotlin/**/MainActivity.kt", recursive=True)
           for kt in kt_files:
               with open(kt, "r", encoding="utf-8") as f:
