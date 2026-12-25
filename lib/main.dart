@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:file_selector/file_selector.dart' as fs;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:local_auth/local_auth.dart';
@@ -20,6 +21,7 @@ void main() => runApp(const DaftariApp());
 const kSYP = 'SYP';
 const kUSD = 'USD';
 const kTeal = Color(0xFF0F6E6E);
+const kBrand = 'by samer kamel';
 
 const kUsdWords = {'usd', 'us', 'dollar', 'dollars', 'دولار', 'دولارات', 'دولر', 'دولارز', 'امريكي', 'اميركي', 'امريكيه', 'اميركيه', 'اخضر', 'يواسدي', 'اسدي', 'يوزدي'};
 const kUsdPhrases = ['يو اس دي', 'يواس دي', 'يو اسدي', 'يواسدي', 'يو اس تي', 'يو اس بي', 'يو از دي', 'يوز دي', 'اس دي', 'u s d', 'usd'];
@@ -110,6 +112,11 @@ String fmtS(double v, [String? c]) {
 String fmtD(DateTime d) => '${d.year}/${d.month.toString().padLeft(2, '0')}/${d.day.toString().padLeft(2, '0')}';
 String fmtDT(DateTime d) => '${fmtD(d)} ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
 String esc(String s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll('\n', '<br/>');
+String csvCell(String s) {
+  final c = s.replaceAll('"', '""').replaceAll('\r', ' ').replaceAll('\n', ' ');
+  return '"$c"';
+}
+String csvRow(List<String> cols) => cols.map(csvCell).join(',');
 
 String normNum(String s) {
   const ar = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
@@ -682,10 +689,63 @@ String statementHtml({
       rBuf.writeln('<tr><td>${i + 1}</td><td><span dir="ltr">${fmtDT(it.date)}</span></td><td><b>${esc(desc)}</b></td>${isPool ? '<td>${esc(b.name)}</td>' : ''}<td style="color:$col;font-weight:bold;">$type</td><td style="color:$col;font-weight:bold;"><span dir="ltr">$amtTxt</span></td><td>${notes.isEmpty ? '—' : notes.join('<br/>')}</td></tr>');
     }
   }
-  return '<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"/><style>@page{size:A4;margin:12mm;}*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact;}body{font-family:Tahoma,Arial,sans-serif;direction:rtl;color:#1A2530;font-size:11.5px;margin:0;}.hdr{background:#0F6E6E;color:#fff;padding:14px 16px;border-radius:10px;margin-bottom:12px;display:flex;justify-content:space-between;}.kpis{display:flex;gap:8px;margin-bottom:12px;}.kpi{flex:1;background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;padding:8px;}h3{color:#0B4F54;border-right:4px solid #0F6E6E;padding-right:8px;}table{width:100%;border-collapse:collapse;margin-bottom:12px;font-size:11px;}th{background:#0F6E6E;color:#fff;padding:6px;text-align:right;border:1px solid #0F6E6E;}td{padding:6px;border:1px solid #CBD5E1;vertical-align:top;}.rec{border:1px solid #CBD5E1;border-radius:8px;padding:8px;margin-bottom:8px;page-break-inside:avoid;}.rec img{max-width:100%;max-height:220px;margin-top:4px;}</style></head><body>'
+  return '<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"/><style>@page{size:A4;margin:12mm;}*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact;}body{font-family:Tahoma,Arial,sans-serif;direction:rtl;color:#1A2530;font-size:11.5px;margin:0;}.hdr{background:#0F6E6E;color:#fff;padding:14px 16px;border-radius:10px;margin-bottom:12px;display:flex;justify-content:space-between;}.kpis{display:flex;gap:8px;margin-bottom:12px;}.kpi{flex:1;background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;padding:8px;}h3{color:#0B4F54;border-right:4px solid #0F6E6E;padding-right:8px;}table{width:100%;border-collapse:collapse;margin-bottom:12px;font-size:11px;}th{background:#0F6E6E;color:#fff;padding:6px;text-align:right;border:1px solid #0F6E6E;}td{padding:6px;border:1px solid #CBD5E1;vertical-align:top;}.rec{border:1px solid #CBD5E1;border-radius:8px;padding:8px;margin-bottom:8px;page-break-inside:avoid;}.rec img{max-width:100%;max-height:220px;margin-top:4px;}.ftr{margin-top:16px;text-align:center;color:#64748B;font-size:10.5px;border-top:1px solid #E2E8F0;padding-top:8px;}</style></head><body>'
       '<div class="hdr"><div><div style="font-size:18px;font-weight:bold;">دفتري — كشف حساب</div><div>${esc(title)}</div><div style="font-size:11px;">العملة: ${cLabel(curr)}</div></div><div style="text-align:left;font-size:11px;"><div>${fmtDT(DateTime.now())}</div><div>الفترة: ${esc(period)}</div><div>1 USD = ${fmtN(rate)} SYP</div></div></div>'
       '<div class="kpis"><div class="kpi"><small>الدخل</small><br/><b style="color:#1B8A5A;" dir="ltr">${fmtN(inc)} $curr</b></div><div class="kpi"><small>المصاريف</small><br/><b style="color:#C53030;" dir="ltr">${fmtN(exp)} $curr</b></div><div class="kpi"><small>صافي الفترة</small><br/><b dir="ltr">${fmtS(net, curr)}</b></div><div class="kpi"><small>الرصيد الحالي</small><br/><b dir="ltr">${fmtS(actual, curr)}</b></div></div>'
-      '$bBuf<h3>العمليات (${entries.length})</h3><table><thead><tr><th>#</th><th>التاريخ</th><th>البيان</th>${isPool ? '<th>الحساب</th>' : ''}<th>النوع</th><th>المبلغ</th><th>ملاحظات</th></tr></thead><tbody>$rBuf</tbody></table>${recN > 0 ? '<h3>الإيصالات ($recN)</h3>$recBuf' : ''}</body></html>';
+      '$bBuf<h3>العمليات (${entries.length})</h3><table><thead><tr><th>#</th><th>التاريخ</th><th>البيان</th>${isPool ? '<th>الحساب</th>' : ''}<th>النوع</th><th>المبلغ</th><th>ملاحظات</th></tr></thead><tbody>$rBuf</tbody></table>${recN > 0 ? '<h3>الإيصالات ($recN)</h3>$recBuf' : ''}<div class="ftr">دفتري للمحاسبة • <span dir="ltr">$kBrand</span></div></body></html>';
+}
+
+String statementCsv({
+  required bool isPool,
+  required String title,
+  required String period,
+  required String curr,
+  required double rate,
+  required double inc,
+  required double exp,
+  required double net,
+  required double actual,
+  required List<CashBox> boxes,
+  required List<BoxEntry> entries,
+  required Set<String> internalIds,
+}) {
+  final sb = StringBuffer();
+  sb.writeln(csvRow(['دفتري للمحاسبة ($kBrand)', title]));
+  sb.writeln(csvRow(['الفترة', period, 'العملة', curr, 'سعر الصرف', '1 USD = ${fmtN(rate)} SYP', 'تاريخ التصدير', fmtDT(DateTime.now())]));
+  sb.writeln('');
+  sb.writeln(csvRow(['ملخص الفترة', 'الدخل', 'المصاريف', 'صافي الفترة', 'الرصيد الحالي']));
+  sb.writeln(csvRow([curr, inc.toStringAsFixed(2), exp.toStringAsFixed(2), net.toStringAsFixed(2), actual.toStringAsFixed(2)]));
+  if (isPool && boxes.isNotEmpty) {
+    sb.writeln('');
+    sb.writeln(csvRow(['ملخص الحسابات', 'العملة', 'الدخل', 'المصاريف', 'الرصيد']));
+    for (final b in boxes) {
+      sb.writeln(csvRow([b.name, b.currency, b.totalIncome.toStringAsFixed(2), b.totalExpense.toStringAsFixed(2), b.balance.toStringAsFixed(2)]));
+    }
+  }
+  sb.writeln('');
+  sb.writeln(csvRow(['#', 'التاريخ والوقت', 'الحساب', 'العملة', 'النوع', 'البيان', 'الدخل', 'المصروف', 'التحويل', 'الملاحظات']));
+  for (int i = 0; i < entries.length; i++) {
+    final b = entries[i].box, it = entries[i].item;
+    final isInternal = isPool && it.isTransfer && it.transferGroupId != null && internalIds.contains(it.transferGroupId);
+    final type = isInternal ? 'تحويل داخلي' : (it.isTransfer ? (it.isIncome ? 'تحويل وارد' : 'تحويل صادر') : (it.isIncome ? 'دخل' : 'مصروف'));
+    final desc = (isInternal && it.peerBoxName != null) ? 'تحويل: ${b.name} ← ${it.peerBoxName}' : it.title;
+    final incCol = (!it.isTransfer && it.isIncome) ? it.amount.toStringAsFixed(2) : '';
+    final expCol = (!it.isTransfer && !it.isIncome) ? it.amount.toStringAsFixed(2) : '';
+    final trCol = it.isTransfer ? '${it.isIncome ? '+' : '-'}${it.amount.toStringAsFixed(2)}' : '';
+    sb.writeln(csvRow([
+      '${i + 1}',
+      fmtDT(it.date),
+      b.name,
+      b.currency,
+      type,
+      desc,
+      incCol,
+      expCol,
+      trCol,
+      (it.note ?? '').trim(),
+    ]));
+  }
+  return sb.toString();
 }
 
 String compareHtml(List<Snap> snaps, String curr) {
@@ -697,7 +757,7 @@ String compareHtml(List<Snap> snaps, String curr) {
     final diffTxt = diff == null ? '—' : '<span dir="ltr">${fmtS(diff, curr)}</span>';
     rows.writeln('<tr><td>${i + 1}</td><td><span dir="ltr">${fmtD(s.date)}</span></td><td>${s.label.isEmpty ? '—' : esc(s.label)}</td><td><span dir="ltr">1\$ = ${fmtN(s.usdToSypRate)}</span></td><td style="font-weight:bold;color:${v < 0 ? '#C53030' : '#1B8A5A'};"><span dir="ltr">${fmtS(v, curr)}</span></td><td>$diffTxt</td></tr>');
   }
-  return '<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"/><style>@page{size:A4;margin:12mm;}body{font-family:Tahoma,Arial,sans-serif;direction:rtl;font-size:11.5px;}table{width:100%;border-collapse:collapse;}th{background:#0F6E6E;color:#fff;padding:6px;text-align:right;}td{padding:6px;border:1px solid #CBD5E1;}</style></head><body><h2>دفتري — مقارنة الأرصدة (${cLabel(curr)})</h2><table><thead><tr><th>#</th><th>التاريخ</th><th>البيان</th><th>الصرف</th><th>المحصلة</th><th>الفرق</th></tr></thead><tbody>$rows</tbody></table></body></html>';
+  return '<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"/><style>@page{size:A4;margin:12mm;}body{font-family:Tahoma,Arial,sans-serif;direction:rtl;font-size:11.5px;}table{width:100%;border-collapse:collapse;}th{background:#0F6E6E;color:#fff;padding:6px;text-align:right;}td{padding:6px;border:1px solid #CBD5E1;}</style></head><body><h2>دفتري — مقارنة الأرصدة (${cLabel(curr)})</h2><table><thead><tr><th>#</th><th>التاريخ</th><th>البيان</th><th>الصرف</th><th>المحصلة</th><th>الفرق</th></tr></thead><tbody>$rows</tbody></table><p style="text-align:center;color:#64748B;font-size:10.5px;">دفتري • <span dir="ltr">$kBrand</span></p></body></html>';
 }
 
 class HomePage extends StatefulWidget {
@@ -1375,6 +1435,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     });
                   },
                 ),
+              const SizedBox(height: 6),
+              Center(
+                child: Text(
+                  'دفتري • $kBrand',
+                  style: TextStyle(fontSize: 11, color: _isDark ? Colors.white38 : Colors.black38),
+                ),
+              ),
             ],
           ),
         ),
@@ -1405,6 +1472,199 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (open && mounted) Navigator.of(context, rootNavigator: true).pop();
       _snack('تعذّر إنشاء PDF: $e');
     }
+  }
+
+  Future<void> _runExcelCsv(String csv, String prefix, String title) async {
+    _showWait('جاري تجهيز ملف Excel...');
+    bool open = true;
+    try {
+      final n = DateTime.now();
+      final fn = '${prefix}_${n.year}${n.month.toString().padLeft(2, '0')}${n.day.toString().padLeft(2, '0')}.csv';
+      final out = File('${(await getTemporaryDirectory()).path}/$fn');
+      await out.writeAsBytes(utf8.encode('\uFEFF$csv'));
+      if (open && mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        open = false;
+      }
+      _noAutoLock = true;
+      await sp.Share.shareXFiles([sp.XFile(out.path)], subject: title, text: '$title — $kBrand');
+      _noAutoLock = false;
+    } catch (e) {
+      _noAutoLock = false;
+      if (open && mounted) Navigator.of(context, rootNavigator: true).pop();
+      _snack('تعذّر تصدير ملف إكسل: $e');
+    }
+  }
+
+  Future<void> _voucherDialog(CashBox b, TxItem it) async {
+    final vKey = GlobalKey();
+    final isTr = it.isTransfer;
+    final isInc = it.isIncome;
+    final vTitle = isTr ? 'سند تحويل' : (isInc ? 'سند قبض' : 'سند صرف');
+    final grad = isTr
+        ? const [Color(0xFF1A4B7C), Color(0xFF2B6CB0)]
+        : (isInc ? const [Color(0xFF0B5E42), Color(0xFF1B8A5A)] : const [Color(0xFF8B1E24), Color(0xFFC53030)]);
+    final tint = isTr ? const Color(0xFFEBF5FF) : (isInc ? const Color(0xFFEAF7F0) : const Color(0xFFFDF0F0));
+    final accent = grad.last;
+    final digits = it.id.replaceAll(RegExp(r'[^0-9]'), '');
+    final refNo = digits.length >= 6 ? digits.substring(digits.length - 6) : digits.padLeft(6, '0');
+    bool busy = false;
+
+    Widget rowItem(String lbl, String val) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 5),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            SizedBox(width: 68, child: Text(lbl, style: const TextStyle(fontSize: 12, color: Color(0xFF64748B), fontWeight: FontWeight.w600))),
+            Expanded(child: Text(val, style: const TextStyle(fontSize: 13, color: Color(0xFF0F172A), fontWeight: FontWeight.bold))),
+          ]),
+        );
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (_, st) => Dialog(
+          backgroundColor: Colors.transparent,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                RepaintBoundary(
+                  key: vKey,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(20),
+                      boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 16, offset: Offset(0, 6))],
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+                          decoration: BoxDecoration(gradient: LinearGradient(colors: grad, begin: Alignment.topRight, end: Alignment.bottomLeft)),
+                          child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                            Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                              Text(vTitle, style: const TextStyle(color: Colors.white, fontSize: 21, fontWeight: FontWeight.bold)),
+                              const SizedBox(height: 2),
+                              const Text('تطبيق دفتري للمحاسبة', style: TextStyle(color: Colors.white70, fontSize: 11)),
+                            ]),
+                            Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                                decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(8)),
+                                child: Text('#$refNo', textDirection: TextDirection.ltr, style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.bold)),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(fmtDT(it.date), textDirection: TextDirection.ltr, style: const TextStyle(color: Colors.white70, fontSize: 10.5)),
+                            ]),
+                          ]),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.all(18),
+                          child: Column(children: [
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
+                              decoration: BoxDecoration(
+                                color: tint,
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(color: accent.withAlpha(65)),
+                              ),
+                              child: Column(children: [
+                                Text('المبلغ', style: TextStyle(fontSize: 11.5, color: accent, fontWeight: FontWeight.w600)),
+                                const SizedBox(height: 4),
+                                Directionality(
+                                  textDirection: TextDirection.ltr,
+                                  child: FittedBox(
+                                    child: Text(
+                                      '${isInc ? '+' : '-'}${fmtN(it.amount)} ${b.currency}',
+                                      style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: accent, fontFeatures: const [ui.FontFeature.tabularFigures()]),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(cLabel(b.currency), style: const TextStyle(fontSize: 11.5, color: Color(0xFF475569))),
+                              ]),
+                            ),
+                            const SizedBox(height: 14),
+                            rowItem('الحساب:', '${b.name} (${b.currency})'),
+                            const Divider(height: 12, color: Color(0xFFE2E8F0)),
+                            rowItem('البيان:', it.title),
+                            if ((it.note ?? '').trim().isNotEmpty) ...[
+                              const Divider(height: 12, color: Color(0xFFE2E8F0)),
+                              rowItem('ملاحظة:', it.note!.trim()),
+                            ],
+                            const SizedBox(height: 14),
+                            Container(
+                              padding: const EdgeInsets.only(top: 10),
+                              decoration: const BoxDecoration(border: Border(top: BorderSide(color: Color(0xFFE2E8F0)))),
+                              child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                                Row(mainAxisSize: MainAxisSize.min, children: [
+                                  Icon(Icons.verified, size: 15, color: accent),
+                                  const SizedBox(width: 4),
+                                  const Text('سند معتمد', style: TextStyle(fontSize: 11, color: Color(0xFF475569), fontWeight: FontWeight.w600)),
+                                ]),
+                                const Text(kBrand, textDirection: TextDirection.ltr, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF0F6E6E), letterSpacing: 0.4)),
+                              ]),
+                            ),
+                          ]),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(backgroundColor: const Color(0xFF1D9E52), foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(vertical: 12)),
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              st(() => busy = true);
+                              try {
+                                await Future.delayed(const Duration(milliseconds: 60));
+                                final boundary = vKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+                                if (boundary == null) throw Exception('تعذّر تجهيز السند');
+                                final image = await boundary.toImage(pixelRatio: 3.0);
+                                final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+                                if (byteData == null) throw Exception('تعذّر تحويل الصورة');
+                                final out = File('${(await getTemporaryDirectory()).path}/daftari_sanad_$refNo.png');
+                                await out.writeAsBytes(byteData.buffer.asUint8List());
+                                if (ctx.mounted) Navigator.pop(ctx);
+                                _noAutoLock = true;
+                                await sp.Share.shareXFiles(
+                                  [sp.XFile(out.path)],
+                                  text: '$vTitle • ${fmtN(it.amount)} ${b.currency} • ${it.title}\n$kBrand',
+                                );
+                                _noAutoLock = false;
+                              } catch (e) {
+                                _noAutoLock = false;
+                                st(() => busy = false);
+                                _snack('تعذّر مشاركة السند: $e');
+                              }
+                            },
+                      icon: busy
+                          ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                          : const Icon(Icons.share, size: 18),
+                      label: Text(busy ? 'جاري التجهيز...' : 'إرسال للواتساب'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.tonal(
+                    style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 18)),
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('إغلاق'),
+                  ),
+                ]),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _currSwitch(String sel, ValueChanged<String> onChg) {
@@ -1665,7 +1925,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _pdfSheet() async {
+  Future<void> _exportSheet() async {
     final cur = _curBox;
     int scope = cur != null ? 0 : (_isMasterSyp ? 2 : 1);
     bool withRecs = false;
@@ -1678,7 +1938,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
       builder: (sCtx) => StatefulBuilder(
         builder: (bCtx, st) {
-          void go(bool share) {
+          void go(String kind) {
             Navigator.pop(sCtx);
             final now = DateTime.now();
             DateTime? s, e;
@@ -1726,12 +1986,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             }
             final act = !isPool ? cur!.balance : _balByCurr(curr);
             final ttl = !isPool ? 'كشف حساب: ${cur!.name}' : (curr == kUSD ? 'الصفحة الرئيسية — حسابات الدولار (USD)' : 'الصفحة الرئيسية — حسابات السوري (SYP)');
-            _runPdf(
-              statementHtml(isPool: isPool, title: ttl, period: pLbl, curr: curr, rate: _rate, inc: inc, exp: exp, net: net, actual: act, boxes: poolBoxes, entries: list, internalIds: internalIds, withRecs: withRecs),
-              'daftari_$curr',
-              ttl,
-              share,
-            );
+            if (kind == 'excel') {
+              _runExcelCsv(
+                statementCsv(isPool: isPool, title: ttl, period: pLbl, curr: curr, rate: _rate, inc: inc, exp: exp, net: net, actual: act, boxes: poolBoxes, entries: list, internalIds: internalIds),
+                'daftari_excel_$curr',
+                ttl,
+              );
+            } else {
+              _runPdf(
+                statementHtml(isPool: isPool, title: ttl, period: pLbl, curr: curr, rate: _rate, inc: inc, exp: exp, net: net, actual: act, boxes: poolBoxes, entries: list, internalIds: internalIds, withRecs: withRecs),
+                'daftari_$curr',
+                ttl,
+                kind == 'pdf_share',
+              );
+            }
           }
 
           return SafeArea(
@@ -1741,7 +2009,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('تصدير كشف حساب PDF', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                  const Text('تصدير كشف حساب (PDF / Excel)', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 10),
                   const Text('نطاق الكشف:', style: TextStyle(fontSize: 12)),
                   Wrap(spacing: 6, children: [
@@ -1770,12 +2038,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           },
                           child: Text('إلى: ${fmtD(cEnd)}')),
                     ]),
-                  SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('تضمين صور الإيصالات', style: TextStyle(fontSize: 13)), value: withRecs, onChanged: (v) => st(() => withRecs = v)),
+                  SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('تضمين صور الإيصالات (PDF)', style: TextStyle(fontSize: 13)), value: withRecs, onChanged: (v) => st(() => withRecs = v)),
                   Row(children: [
-                    Expanded(child: FilledButton.icon(onPressed: () => go(true), icon: const Icon(Icons.share, size: 18), label: const Text('مشاركة PDF'))),
+                    Expanded(child: FilledButton.icon(onPressed: () => go('pdf_share'), icon: const Icon(Icons.picture_as_pdf, size: 18), label: const Text('مشاركة PDF'))),
                     const SizedBox(width: 8),
-                    Expanded(child: OutlinedButton.icon(onPressed: () => go(false), icon: const Icon(Icons.print, size: 18), label: const Text('معاينة / حفظ'))),
+                    Expanded(child: OutlinedButton.icon(onPressed: () => go('pdf_print'), icon: const Icon(Icons.print, size: 18), label: const Text('معاينة / حفظ'))),
                   ]),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(backgroundColor: const Color(0xFF1D6F42), foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(vertical: 11)),
+                      onPressed: () => go('excel'),
+                      icon: const Icon(Icons.table_chart, size: 18),
+                      label: const Text('تصدير ملف إكسل (Excel CSV)'),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -2321,6 +2599,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ),
               if (_useBio && _bioOk) TextButton.icon(onPressed: _bioUnlock, icon: const Icon(Icons.fingerprint), label: const Text('فتح بالبصمة')),
               if ((_recWord ?? '').trim().isNotEmpty) TextButton(onPressed: _forgotPin, child: const Text('نسيت الرمز؟')),
+              const SizedBox(height: 16),
+              Text(
+                kBrand,
+                textDirection: TextDirection.ltr,
+                style: TextStyle(fontSize: 12, letterSpacing: 0.8, color: _isDark ? Colors.white54 : Colors.black45),
+              ),
             ]),
           ),
         ),
@@ -2371,7 +2655,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         title: InkWell(
           onTap: _rateDialog,
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('دفتري', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                const Text('دفتري', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+                const SizedBox(width: 6),
+                Text(kBrand, textDirection: TextDirection.ltr, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w500, color: subTxtCol)),
+              ],
+            ),
             Text('1\$ = ${fmtN(_rate)} ل.س ✎', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: accentCol)),
           ]),
         ),
@@ -2391,9 +2684,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
           if (_pin != null) IconButton(onPressed: () => setState(() => _locked = true), icon: const Icon(Icons.lock)),
           IconButton(onPressed: _securitySheet, icon: Icon(Icons.security, color: accentCol)),
-          IconButton(onPressed: _pdfSheet, icon: const Icon(Icons.picture_as_pdf, color: Color(0xFFD64545))),
+          IconButton(tooltip: 'تصدير PDF أو Excel', onPressed: _exportSheet, icon: const Icon(Icons.picture_as_pdf, color: Color(0xFFD64545))),
           PopupMenuButton<String>(
             onSelected: (v) {
+              if (v == 'export') _exportSheet();
               if (v == 'theme') _toggleTheme();
               if (v == 'widget') _pinHomeWidget();
               if (v == 'rate') _rateDialog();
@@ -2402,6 +2696,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               if (v == 'del' && cur != null) _confirmDeleteBox(_boxIdx);
             },
             itemBuilder: (_) => [
+              const PopupMenuItem(value: 'export', child: Text('تصدير ملف إكسل / PDF')),
               PopupMenuItem(value: 'theme', child: Text(_isDark ? 'التبديل للوضع النهاري' : 'التبديل للوضع الليلي')),
               const PopupMenuItem(value: 'widget', child: Text('إضافة اختصار الشاشة الرئيسية (Widget)')),
               const PopupMenuItem(value: 'rate', child: Text('تعديل سعر الصرف')),
@@ -2585,7 +2880,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 (Icons.swap_horiz, 'تحويل', () { _transferDialog(); }),
                 (Icons.bookmark_add, 'حفظ', () { _snapDialog(); }),
                 (Icons.compare_arrows, 'مقارنة (${_snaps.where((s) => s.baseCurrency == dCurr).length})', () { _compareSheet(); }),
-                (Icons.picture_as_pdf, 'PDF', () { _pdfSheet(); }),
+                (Icons.table_chart, 'تصدير', () { _exportSheet(); }),
               ])
                 Expanded(
                   child: Padding(
@@ -2657,8 +2952,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           ]),
                           if (hasN) Padding(padding: const EdgeInsets.only(top: 4), child: Text('📝 ${it.note}', style: TextStyle(fontSize: 12, color: noteTxtCol))),
                           Row(children: [
-                            Expanded(child: TextButton.icon(onPressed: () => _noteDialog(it), icon: const Icon(Icons.note_alt, size: 15), label: Text(hasN ? 'تعديل ملاحظة' : 'ملاحظة', style: const TextStyle(fontSize: 12)))),
-                            Expanded(child: TextButton.icon(onPressed: () => _receiptTap(it), icon: Icon(hasR ? Icons.receipt_long : Icons.camera_alt, size: 15), label: Text(hasR ? 'عرض الإيصال' : 'إيصال', style: const TextStyle(fontSize: 12)))),
+                            Expanded(child: TextButton.icon(onPressed: () => _noteDialog(it), icon: const Icon(Icons.note_alt, size: 15), label: Text(hasN ? 'تعديل' : 'ملاحظة', style: const TextStyle(fontSize: 11.5)))),
+                            Expanded(child: TextButton.icon(onPressed: () => _receiptTap(it), icon: Icon(hasR ? Icons.receipt_long : Icons.camera_alt, size: 15), label: Text(hasR ? 'الإيصال' : 'إيصال', style: const TextStyle(fontSize: 11.5)))),
+                            Expanded(child: TextButton.icon(onPressed: () => _voucherDialog(b, it), icon: Icon(Icons.receipt, size: 15, color: col), label: Text('سند', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: col)))),
                           ]),
                         ]),
                       );
