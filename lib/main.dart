@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:file_selector/file_selector.dart' as fs;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +12,8 @@ import 'package:pdf/pdf.dart';
 import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart' as sp;
 import 'package:speech_to_text/speech_to_text.dart' as stt;
+
+final ValueNotifier<ThemeMode> gThemeMode = ValueNotifier(ThemeMode.light);
 
 void main() => runApp(const DaftariApp());
 
@@ -318,24 +321,193 @@ InputDecoration fieldDec(String label, {String? hint, String? pre, String? suf})
       prefixText: pre,
       suffixText: suf,
       filled: true,
-      fillColor: const Color(0xFFF4F6F9),
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
     );
+
+class PulsingMicButton extends StatefulWidget {
+  final bool listening;
+  final VoidCallback onPressed;
+  const PulsingMicButton({super.key, required this.listening, required this.onPressed});
+  @override
+  State<PulsingMicButton> createState() => _PulsingMicButtonState();
+}
+
+class _PulsingMicButtonState extends State<PulsingMicButton> with SingleTickerProviderStateMixin {
+  late final AnimationController _ac;
+
+  @override
+  void initState() {
+    super.initState();
+    _ac = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400));
+    if (widget.listening) _ac.repeat();
+  }
+
+  @override
+  void didUpdateWidget(covariant PulsingMicButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.listening && !oldWidget.listening) {
+      _ac.repeat();
+    } else if (!widget.listening && oldWidget.listening) {
+      _ac.stop();
+      _ac.reset();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ac.dispose();
+    super.dispose();
+  }
+
+  Widget _ring(double phase) {
+    final t = (_ac.value + phase) % 1.0;
+    final size = 42.0 + (t * 28.0);
+    final opacity = (1.0 - t) * 0.6;
+    final fillA = (opacity * 0.35 * 255).round().clamp(0, 255);
+    final borderA = (opacity * 255).round().clamp(0, 255);
+    return IgnorePointer(
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: Color.fromARGB(fillA, 229, 57, 53),
+          border: Border.all(color: Color.fromARGB(borderA, 229, 57, 53), width: 2),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 50,
+      height: 50,
+      child: AnimatedBuilder(
+        animation: _ac,
+        builder: (_, child) {
+          final pulse = widget.listening ? 1.0 + 0.08 * (1.0 - ((_ac.value * 2 - 1.0).abs())) : 1.0;
+          return Stack(
+            alignment: Alignment.center,
+            clipBehavior: Clip.none,
+            children: [
+              if (widget.listening) ...[
+                _ring(0.0),
+                _ring(0.5),
+              ],
+              Transform.scale(scale: pulse, child: child),
+            ],
+          );
+        },
+        child: IconButton.filled(
+          style: IconButton.styleFrom(
+            backgroundColor: widget.listening ? const Color(0xFFD64545) : kTeal,
+            foregroundColor: Colors.white,
+          ),
+          onPressed: widget.onPressed,
+          icon: Icon(widget.listening ? Icons.stop : Icons.mic),
+        ),
+      ),
+    );
+  }
+}
+
+class AnimatedPulseNumber extends StatefulWidget {
+  final double value;
+  final String Function(double) formatter;
+  final TextStyle style;
+  final bool pulseOnChange;
+  const AnimatedPulseNumber({
+    super.key,
+    required this.value,
+    required this.formatter,
+    required this.style,
+    this.pulseOnChange = true,
+  });
+  @override
+  State<AnimatedPulseNumber> createState() => _AnimatedPulseNumberState();
+}
+
+class _AnimatedPulseNumberState extends State<AnimatedPulseNumber> with SingleTickerProviderStateMixin {
+  late double _oldVal;
+  late final AnimationController _pulseAc;
+  late final Animation<double> _scaleAnim;
+
+  @override
+  void initState() {
+    super.initState();
+    _oldVal = widget.value;
+    _pulseAc = AnimationController(vsync: this, duration: const Duration(milliseconds: 360));
+    _scaleAnim = TweenSequence<double>([
+      TweenSequenceItem(tween: Tween(begin: 1.0, end: 1.07).chain(CurveTween(curve: Curves.easeOut)), weight: 40),
+      TweenSequenceItem(tween: Tween(begin: 1.07, end: 1.0).chain(CurveTween(curve: Curves.easeInOut)), weight: 60),
+    ]).animate(_pulseAc);
+  }
+
+  @override
+  void didUpdateWidget(covariant AnimatedPulseNumber oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if ((oldWidget.value - widget.value).abs() > 0.0001) {
+      _oldVal = oldWidget.value;
+      if (widget.pulseOnChange) _pulseAc.forward(from: 0.0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulseAc.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tabStyle = widget.style.copyWith(fontFeatures: const [ui.FontFeature.tabularFigures()]);
+    return ScaleTransition(
+      scale: _scaleAnim,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween<double>(begin: _oldVal, end: widget.value),
+        duration: const Duration(milliseconds: 420),
+        curve: Curves.easeOutCubic,
+        builder: (_, v, __) => Text(widget.formatter(v), style: tabStyle),
+      ),
+    );
+  }
+}
 
 class DaftariApp extends StatelessWidget {
   const DaftariApp({super.key});
   @override
-  Widget build(BuildContext context) => MaterialApp(
-        debugShowCheckedModeBanner: false,
-        title: 'دفتري للمحاسبة',
-        theme: ThemeData(
-          useMaterial3: true,
-          scaffoldBackgroundColor: const Color(0xFFF4F6F9),
-          colorScheme: ColorScheme.fromSeed(seedColor: kTeal),
-          appBarTheme: const AppBarTheme(backgroundColor: Color(0xFFF4F6F9), surfaceTintColor: Colors.transparent, elevation: 0),
+  Widget build(BuildContext context) => ValueListenableBuilder<ThemeMode>(
+        valueListenable: gThemeMode,
+        builder: (_, mode, __) => MaterialApp(
+          debugShowCheckedModeBanner: false,
+          title: 'دفتري للمحاسبة',
+          themeMode: mode,
+          theme: ThemeData(
+            useMaterial3: true,
+            brightness: Brightness.light,
+            scaffoldBackgroundColor: const Color(0xFFF4F6F9),
+            colorScheme: ColorScheme.fromSeed(seedColor: kTeal, brightness: Brightness.light),
+            appBarTheme: const AppBarTheme(backgroundColor: Color(0xFFF4F6F9), surfaceTintColor: Colors.transparent, elevation: 0),
+            inputDecorationTheme: const InputDecorationTheme(fillColor: Color(0xFFF4F6F9)),
+          ),
+          darkTheme: ThemeData(
+            useMaterial3: true,
+            brightness: Brightness.dark,
+            scaffoldBackgroundColor: const Color(0xFF0E141B),
+            colorScheme: ColorScheme.fromSeed(
+              seedColor: const Color(0xFF1AA69A),
+              brightness: Brightness.dark,
+              surface: const Color(0xFF18222D),
+            ),
+            appBarTheme: const AppBarTheme(backgroundColor: Color(0xFF0E141B), surfaceTintColor: Colors.transparent, elevation: 0),
+            cardColor: const Color(0xFF18222D),
+            bottomSheetTheme: const BottomSheetThemeData(backgroundColor: Color(0xFF18222D)),
+            inputDecorationTheme: const InputDecorationTheme(fillColor: Color(0xFF233040)),
+          ),
+          builder: (_, child) => Directionality(textDirection: TextDirection.rtl, child: child!),
+          home: const HomePage(),
         ),
-        builder: (_, child) => Directionality(textDirection: TextDirection.rtl, child: child!),
-        home: const HomePage(),
       );
 }
 
@@ -547,7 +719,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final List<Snap> _snaps = [];
 
   int _boxIdx = -1, _filter = 0;
-  bool _listening = false, _handledSpeech = false, _pendingVoice = false, _loading = true, _useBio = true, _locked = false, _bioOk = false, _noAutoLock = false, _hasLocal = false;
+  bool _listening = false, _handledSpeech = false, _pendingVoice = false, _loading = true, _useBio = true, _locked = false, _bioOk = false, _noAutoLock = false, _hasLocal = false, _isDark = false;
   String? _pin, _recWord, _lastBk;
   String _typedPin = '', _pinErr = '';
   DateTime? _pausedAt;
@@ -564,6 +736,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   double _balByCurr(String c) => _boxesByCurr(c).fold(0.0, (s, b) => s + b.balance);
 
   GlobalKey _boxKey(int idx) => _chipKeys.putIfAbsent(idx, () => GlobalKey());
+
+  void _toggleTheme() {
+    setState(() => _isDark = !_isDark);
+    gThemeMode.value = _isDark ? ThemeMode.dark : ThemeMode.light;
+    _saveSec();
+  }
 
   void _scrollToBox(int idx) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -745,6 +923,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _recWord = d['recoveryWord']?.toString();
         _useBio = d['useBiometrics'] != false;
         _lastBk = d['lastBackupDate']?.toString();
+        _isDark = d['darkMode'] == true;
+        gThemeMode.value = _isDark ? ThemeMode.dark : ThemeMode.light;
         _locked = _pin != null;
       }
     } catch (_) {}
@@ -753,7 +933,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _saveSec() async {
     try {
       final f = await _appFile('daftari_security.json');
-      await f.writeAsString(jsonEncode({'pinCode': _pin, 'recoveryWord': _recWord, 'useBiometrics': _useBio, 'lastBackupDate': _lastBk}));
+      await f.writeAsString(jsonEncode({
+        'pinCode': _pin,
+        'recoveryWord': _recWord,
+        'useBiometrics': _useBio,
+        'lastBackupDate': _lastBk,
+        'darkMode': _isDark,
+      }));
     } catch (_) {}
   }
 
@@ -1222,17 +1408,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Widget _currSwitch(String sel, ValueChanged<String> onChg) {
+    final unselBg = _isDark ? const Color(0xFF233040) : const Color(0xFFF4F6F9);
+    final unselTxt = _isDark ? Colors.white70 : Colors.black87;
     Widget b(String c, String t) => Expanded(
           child: InkWell(
             onTap: () => onChg(c),
             borderRadius: BorderRadius.circular(12),
-            child: Container(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
               padding: const EdgeInsets.symmetric(vertical: 10),
               decoration: BoxDecoration(
-                color: sel == c ? kTeal : const Color(0xFFF4F6F9),
+                color: sel == c ? kTeal : unselBg,
                 borderRadius: BorderRadius.circular(12),
               ),
-              child: Center(child: Text(t, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: sel == c ? Colors.white : Colors.black87))),
+              child: Center(child: Text(t, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: sel == c ? Colors.white : unselTxt))),
             ),
           ),
         );
@@ -1443,7 +1632,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   if (fb.currency != tb.currency) ...[
                     const SizedBox(height: 8),
                     TextField(controller: rC, keyboardType: const TextInputType.numberWithOptions(decimal: true), onChanged: (_) => st(() {}), decoration: fieldDec('سعر الصرف (1\$ = كم ل.س)')),
-                    if (amt > 0) Padding(padding: const EdgeInsets.only(top: 6), child: Text('المعادل: ${fmtN(outAmt)} ${tb.currency}', style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF2B6CB0)))),
+                    if (amt > 0) Padding(padding: const EdgeInsets.only(top: 6), child: Text('المعادل: ${fmtN(outAmt)} ${tb.currency}', style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF4299E1)))),
                   ],
                   const SizedBox(height: 8),
                   TextField(controller: nC, decoration: fieldDec('ملاحظة (اختياري)')),
@@ -2069,6 +2258,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Widget _lockScreen() {
+    final keyBg = _isDark ? const Color(0xFF1B2734) : Colors.white;
+    final keyFg = _isDark ? Colors.white : Colors.black87;
+    final accent = _isDark ? const Color(0xFF28B8A8) : kTeal;
     Widget kBtn(String l, {VoidCallback? tap, IconData? ic}) => InkWell(
           onTap: tap ?? () => _pinTap(l),
           borderRadius: BorderRadius.circular(36),
@@ -2076,8 +2268,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             width: 68,
             height: 68,
             alignment: Alignment.center,
-            decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
-            child: ic != null ? Icon(ic, color: kTeal) : Text(l, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+            decoration: BoxDecoration(color: keyBg, shape: BoxShape.circle),
+            child: ic != null ? Icon(ic, color: accent) : Text(l, style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: keyFg)),
           ),
         );
     return Scaffold(
@@ -2086,7 +2278,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              const Icon(Icons.lock, size: 48, color: kTeal),
+              Icon(Icons.lock, size: 48, color: accent),
               const SizedBox(height: 10),
               const Text('دفتري محمي', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
               const SizedBox(height: 16),
@@ -2094,7 +2286,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 textDirection: TextDirection.ltr,
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
-                  children: List.generate(4, (i) => Container(width: 16, height: 16, margin: const EdgeInsets.symmetric(horizontal: 7), decoration: BoxDecoration(shape: BoxShape.circle, color: i < _typedPin.length ? kTeal : Colors.grey.shade300))),
+                  children: List.generate(
+                    4,
+                    (i) => AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      width: 16,
+                      height: 16,
+                      margin: const EdgeInsets.symmetric(horizontal: 7),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: i < _typedPin.length ? accent : (_isDark ? Colors.white24 : Colors.grey.shade300),
+                      ),
+                    ),
+                  ),
                 ),
               ),
               if (_pinErr.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 10), child: Text(_pinErr, style: const TextStyle(color: Colors.red, fontSize: 12))),
@@ -2137,9 +2341,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final poolCount = _boxesByCurr(dCurr).length;
     final entries = _filtered;
 
+    final cardBg = _isDark ? const Color(0xFF18222D) : Colors.white;
+    final barBg = _isDark ? const Color(0xFF151E28) : Colors.white;
+    final borderCol = _isDark ? const Color(0xFF263545) : Colors.transparent;
+    final subTxtCol = _isDark ? const Color(0xFF94A3B8) : Colors.grey;
+    final noteTxtCol = _isDark ? const Color(0xFFF6AD55) : const Color(0xFF744210);
+    final accentCol = _isDark ? const Color(0xFF28B8A8) : kTeal;
+
     final cardColors = dBal < 0
-        ? const [Color(0xFF8B1E24), Color(0xFFC53030)]
-        : (_isMasterSyp ? const [Color(0xFF1A4B7C), Color(0xFF2B6CB0)] : const [Color(0xFF0B4F54), Color(0xFF148277)]);
+        ? (_isDark ? const [Color(0xFF6B1419), Color(0xFFA62626)] : const [Color(0xFF8B1E24), Color(0xFFC53030)])
+        : (_isMasterSyp
+            ? (_isDark ? const [Color(0xFF13365A), Color(0xFF1E5288)] : const [Color(0xFF1A4B7C), Color(0xFF2B6CB0)])
+            : (_isDark ? const [Color(0xFF073B3F), Color(0xFF106B63)] : const [Color(0xFF0B4F54), Color(0xFF148277)]));
 
     final inputLabel = _filter == 1
         ? (cur == null ? 'أضف دخل: اذكر الحساب والمبلغ...' : 'أضف دخل في ${cur.name} (${cur.currency}) — رقم فقط...')
@@ -2159,21 +2372,29 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           onTap: _rateDialog,
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             const Text('دفتري', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-            Text('1\$ = ${fmtN(_rate)} ل.س ✎', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: kTeal)),
+            Text('1\$ = ${fmtN(_rate)} ل.س ✎', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: accentCol)),
           ]),
         ),
         actions: [
-          if (cur != null)
-            IconButton(
-              tooltip: 'حذف صفحة الحساب',
-              onPressed: () => _confirmDeleteBox(_boxIdx),
-              icon: const Icon(Icons.delete_outline, color: Color(0xFFD64545)),
+          IconButton(
+            tooltip: _isDark ? 'الوضع النهاري' : 'الوضع الليلي',
+            onPressed: _toggleTheme,
+            icon: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 250),
+              transitionBuilder: (child, anim) => RotationTransition(turns: anim, child: FadeTransition(opacity: anim, child: child)),
+              child: Icon(
+                _isDark ? Icons.light_mode : Icons.dark_mode,
+                key: ValueKey(_isDark),
+                color: _isDark ? const Color(0xFFF6C453) : const Color(0xFF334155),
+              ),
             ),
+          ),
           if (_pin != null) IconButton(onPressed: () => setState(() => _locked = true), icon: const Icon(Icons.lock)),
-          IconButton(onPressed: _securitySheet, icon: const Icon(Icons.security, color: kTeal)),
+          IconButton(onPressed: _securitySheet, icon: Icon(Icons.security, color: accentCol)),
           IconButton(onPressed: _pdfSheet, icon: const Icon(Icons.picture_as_pdf, color: Color(0xFFD64545))),
           PopupMenuButton<String>(
             onSelected: (v) {
+              if (v == 'theme') _toggleTheme();
               if (v == 'widget') _pinHomeWidget();
               if (v == 'rate') _rateDialog();
               if (v == 'tr') _transferDialog();
@@ -2181,6 +2402,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               if (v == 'del' && cur != null) _confirmDeleteBox(_boxIdx);
             },
             itemBuilder: (_) => [
+              PopupMenuItem(value: 'theme', child: Text(_isDark ? 'التبديل للوضع النهاري' : 'التبديل للوضع الليلي')),
               const PopupMenuItem(value: 'widget', child: Text('إضافة اختصار الشاشة الرئيسية (Widget)')),
               const PopupMenuItem(value: 'rate', child: Text('تعديل سعر الصرف')),
               const PopupMenuItem(value: 'tr', child: Text('تحويل بين الحسابات')),
@@ -2248,20 +2470,40 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ]),
           ),
         ),
-        Container(
+        AnimatedContainer(
+          duration: const Duration(milliseconds: 350),
+          curve: Curves.easeOutCubic,
           margin: const EdgeInsets.fromLTRB(14, 4, 14, 8),
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            gradient: LinearGradient(colors: cardColors),
+            gradient: LinearGradient(colors: cardColors, begin: Alignment.topRight, end: Alignment.bottomLeft),
             borderRadius: BorderRadius.circular(20),
+            boxShadow: [
+              BoxShadow(
+                color: cardColors.last.withAlpha(_isDark ? 72 : 56),
+                blurRadius: 12,
+                offset: const Offset(0, 5),
+              ),
+            ],
           ),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
               Flexible(
-                child: Text(
-                  cur != null ? cur.name : (_isMasterSyp ? 'الصفحة الرئيسية — سوري (SYP)' : 'الصفحة الرئيسية — دولار (USD)'),
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 240),
+                  transitionBuilder: (child, anim) => FadeTransition(
+                    opacity: anim,
+                    child: SlideTransition(
+                      position: Tween<Offset>(begin: const Offset(0.06, 0), end: Offset.zero).animate(anim),
+                      child: child,
+                    ),
+                  ),
+                  child: Text(
+                    cur != null ? cur.name : (_isMasterSyp ? 'الصفحة الرئيسية — سوري (SYP)' : 'الصفحة الرئيسية — دولار (USD)'),
+                    key: ValueKey('hdr_${_boxIdx}_${cur?.name ?? dCurr}'),
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                  ),
                 ),
               ),
               Row(mainAxisSize: MainAxisSize.min, children: [
@@ -2306,13 +2548,36 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ]),
             ]),
             const SizedBox(height: 6),
-            Directionality(textDirection: TextDirection.ltr, child: FittedBox(child: Text(fmtS(dBal, dCurr), style: const TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.bold)))),
+            Directionality(
+              textDirection: TextDirection.ltr,
+              child: FittedBox(
+                child: AnimatedPulseNumber(
+                  value: dBal,
+                  formatter: (v) => fmtS(v, dCurr),
+                  style: const TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ),
             if (cur == null)
               Text('مجموع $poolCount ${poolCount == 1 ? 'حساب' : 'حسابات'} بعملة ${cLabel(dCurr)} فقط', style: const TextStyle(color: Colors.white70, fontSize: 11.5)),
             const SizedBox(height: 8),
             Row(children: [
-              Expanded(child: Text('الدخل: ${fmtN(dInc)} $dCurr', style: const TextStyle(color: Color(0xFF9AE6B4), fontSize: 12, fontWeight: FontWeight.bold))),
-              Expanded(child: Text('المصاريف: ${fmtN(dExp)} $dCurr', style: const TextStyle(color: Color(0xFFFEB2B2), fontSize: 12, fontWeight: FontWeight.bold))),
+              Expanded(
+                child: AnimatedPulseNumber(
+                  value: dInc,
+                  pulseOnChange: false,
+                  formatter: (v) => 'الدخل: ${fmtN(v)} $dCurr',
+                  style: const TextStyle(color: Color(0xFF9AE6B4), fontSize: 12, fontWeight: FontWeight.bold),
+                ),
+              ),
+              Expanded(
+                child: AnimatedPulseNumber(
+                  value: dExp,
+                  pulseOnChange: false,
+                  formatter: (v) => 'المصاريف: ${fmtN(v)} $dCurr',
+                  style: const TextStyle(color: Color(0xFFFEB2B2), fontSize: 12, fontWeight: FontWeight.bold),
+                ),
+              ),
             ]),
             const SizedBox(height: 10),
             Row(children: [
@@ -2352,40 +2617,60 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ]),
         ),
         Expanded(
-          child: entries.isEmpty
-              ? const Center(child: Text('لا توجد عمليات بعد'))
-              : ListView.separated(
-                  padding: const EdgeInsets.all(14),
-                  itemCount: entries.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 8),
-                  itemBuilder: (_, i) {
-                    final b = entries[i].box, it = entries[i].item;
-                    final col = it.isTransfer ? const Color(0xFF2B6CB0) : (it.isIncome ? const Color(0xFF1B8A5A) : const Color(0xFFD64545));
-                    final hasN = (it.note ?? '').trim().isNotEmpty;
-                    final hasR = it.receiptPath != null && File(it.receiptPath!).existsSync();
-                    return Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14)),
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Row(children: [
-                          Icon(it.isTransfer ? Icons.swap_horiz : (it.isIncome ? Icons.arrow_downward : Icons.arrow_upward), color: col),
-                          const SizedBox(width: 8),
-                          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(it.title, style: const TextStyle(fontWeight: FontWeight.bold)), Text('${b.name} (${b.currency}) • ${fmtDT(it.date)}', style: const TextStyle(fontSize: 11, color: Colors.grey))])),
-                          Directionality(textDirection: TextDirection.ltr, child: Text('${it.isIncome ? '+' : '-'}${fmtN(it.amount)} ${b.currency}', style: TextStyle(fontWeight: FontWeight.bold, color: col))),
-                          IconButton(icon: const Icon(Icons.delete_outline, size: 19, color: Colors.grey), onPressed: () => _delTx(b, it)),
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 240),
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeIn,
+            transitionBuilder: (child, anim) => FadeTransition(
+              opacity: anim,
+              child: SlideTransition(
+                position: Tween<Offset>(begin: const Offset(0, 0.03), end: Offset.zero).animate(anim),
+                child: child,
+              ),
+            ),
+            child: entries.isEmpty
+                ? Center(key: ValueKey('empty_${_boxIdx}_$_filter'), child: const Text('لا توجد عمليات بعد'))
+                : ListView.separated(
+                    key: ValueKey('list_${_boxIdx}_$_filter'),
+                    padding: const EdgeInsets.all(14),
+                    itemCount: entries.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    itemBuilder: (_, i) {
+                      final b = entries[i].box, it = entries[i].item;
+                      final col = it.isTransfer ? const Color(0xFF4299E1) : (it.isIncome ? const Color(0xFF22A06B) : const Color(0xFFE05252));
+                      final hasN = (it.note ?? '').trim().isNotEmpty;
+                      final hasR = it.receiptPath != null && File(it.receiptPath!).existsSync();
+                      return Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: cardBg,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: borderCol),
+                        ),
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Row(children: [
+                            Icon(it.isTransfer ? Icons.swap_horiz : (it.isIncome ? Icons.arrow_downward : Icons.arrow_upward), color: col),
+                            const SizedBox(width: 8),
+                            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(it.title, style: const TextStyle(fontWeight: FontWeight.bold)), Text('${b.name} (${b.currency}) • ${fmtDT(it.date)}', style: TextStyle(fontSize: 11, color: subTxtCol))])),
+                            Directionality(textDirection: TextDirection.ltr, child: Text('${it.isIncome ? '+' : '-'}${fmtN(it.amount)} ${b.currency}', style: TextStyle(fontWeight: FontWeight.bold, color: col, fontFeatures: const [ui.FontFeature.tabularFigures()]))),
+                            IconButton(icon: Icon(Icons.delete_outline, size: 19, color: subTxtCol), onPressed: () => _delTx(b, it)),
+                          ]),
+                          if (hasN) Padding(padding: const EdgeInsets.only(top: 4), child: Text('📝 ${it.note}', style: TextStyle(fontSize: 12, color: noteTxtCol))),
+                          Row(children: [
+                            Expanded(child: TextButton.icon(onPressed: () => _noteDialog(it), icon: const Icon(Icons.note_alt, size: 15), label: Text(hasN ? 'تعديل ملاحظة' : 'ملاحظة', style: const TextStyle(fontSize: 12)))),
+                            Expanded(child: TextButton.icon(onPressed: () => _receiptTap(it), icon: Icon(hasR ? Icons.receipt_long : Icons.camera_alt, size: 15), label: Text(hasR ? 'عرض الإيصال' : 'إيصال', style: const TextStyle(fontSize: 12)))),
+                          ]),
                         ]),
-                        if (hasN) Padding(padding: const EdgeInsets.only(top: 4), child: Text('📝 ${it.note}', style: const TextStyle(fontSize: 12, color: Color(0xFF744210)))),
-                        Row(children: [
-                          Expanded(child: TextButton.icon(onPressed: () => _noteDialog(it), icon: const Icon(Icons.note_alt, size: 15), label: Text(hasN ? 'تعديل ملاحظة' : 'ملاحظة', style: const TextStyle(fontSize: 12)))),
-                          Expanded(child: TextButton.icon(onPressed: () => _receiptTap(it), icon: Icon(hasR ? Icons.receipt_long : Icons.camera_alt, size: 15), label: Text(hasR ? 'عرض الإيصال' : 'إيصال', style: const TextStyle(fontSize: 12)))),
-                        ]),
-                      ]),
-                    );
-                  },
-                ),
+                      );
+                    },
+                  ),
+          ),
         ),
         Container(
-          color: Colors.white,
+          decoration: BoxDecoration(
+            color: barBg,
+            border: Border(top: BorderSide(color: _isDark ? const Color(0xFF223040) : const Color(0xFFE6ECF2))),
+          ),
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
           child: SafeArea(
             top: false,
@@ -2393,10 +2678,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               Expanded(child: TextField(controller: _ctrl, onSubmitted: _process, decoration: fieldDec(inputLabel))),
               const SizedBox(width: 6),
               sendColor != null
-                  ? IconButton.filled(style: IconButton.styleFrom(backgroundColor: sendColor), onPressed: () => _process(_ctrl.text), icon: const Icon(Icons.send))
+                  ? IconButton.filled(style: IconButton.styleFrom(backgroundColor: sendColor, foregroundColor: Colors.white), onPressed: () => _process(_ctrl.text), icon: const Icon(Icons.send))
                   : IconButton.filledTonal(onPressed: () => _process(_ctrl.text), icon: const Icon(Icons.send)),
-              const SizedBox(width: 6),
-              IconButton.filled(style: IconButton.styleFrom(backgroundColor: _listening ? Colors.red : kTeal), onPressed: _toggleMic, icon: Icon(_listening ? Icons.stop : Icons.mic)),
+              const SizedBox(width: 4),
+              PulsingMicButton(listening: _listening, onPressed: _toggleMic),
             ]),
           ),
         ),
